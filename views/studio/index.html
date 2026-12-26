@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>光绘画室</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="/api/plugin/page/bridge-sdk.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="icon.svg" width="36" alt="" />光绘画室</div>
+      <nav aria-label="主导航">
+        <button data-tab="make" class="active">
+          <i data-icon="spark"></i>工作台
+        </button>
+        <button data-tab="gallery"><i data-icon="grid"></i>画廊</button>
+        <button data-tab="bot"><i data-icon="user"></i>Bot 形象</button>
+        <button data-tab="connect"><i data-icon="tune"></i>供应商</button>
+      </nav>
+      <button id="queue">
+        <i data-icon="clock"></i>任务<span id="pending" hidden></span>
+      </button>
+    </header>
+    <main>
+      <section id="make" class="work">
+        <form class="panel editor" id="generate">
+          <div class="between">
+            <h2>创作设置</h2>
+            <button id="resetForm" type="button" class="link">重置</button>
+          </div>
+          <div class="switch" id="modes">
+            <button type="button" data-mode="text" class="active">
+              文生图
+            </button>
+            <button type="button" data-mode="bot">Bot 自拍</button>
+            <button type="button" data-mode="edit">图片编辑</button>
+          </div>
+          <button id="refcard" class="refcard" type="button" hidden></button>
+          <label
+            >画面描述<textarea
+              id="prompt"
+              maxlength="16000"
+              required
+              rows="5"
+              placeholder="描述主体、场景和光线，例如雨后的老街，橱窗里透出暖光，水彩插画…"
+            ></textarea>
+          </label>
+          <label>供应商与模型<select id="provider"></select></label>
+          <div class="between"><b>画幅</b><small id="dimensions"></small></div>
+          <div class="sizes">
+            <button type="button" data-size="1024x1024" class="active">
+              <span></span>1:1
+            </button>
+            <button type="button" data-size="1536x1024">
+              <span></span>3:2
+            </button>
+            <button type="button" data-size="1024x1536">
+              <span></span>2:3
+            </button>
+            <button type="button" data-size="custom">自定义</button>
+          </div>
+          <input
+            id="custom"
+            aria-label="自定义尺寸"
+            placeholder="宽x高 或 auto，空白使用模型默认值"
+            hidden
+          />
+          <div class="pair">
+            <label
+              >画质<select id="quality">
+                <option value="">模型默认</option>
+                <option value="low">低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+                <option>auto</option>
+                <option>hd</option>
+                <option>standard</option>
+              </select></label
+            >
+            <label
+              >生成数量<select id="n">
+                <option value="1">1 张</option>
+                <option value="2">2 张</option>
+                <option value="3">3 张</option>
+                <option value="4">4 张</option>
+              </select></label
+            >
+          </div>
+          <details id="advanced">
+            <summary>更多参数</summary>
+            <div class="pair">
+              <label
+                >背景<select id="background">
+                  <option value="">模型默认</option>
+                  <option value="opaque">不透明</option>
+                  <option value="transparent">透明</option>
+                  <option>auto</option>
+                </select></label
+              >
+              <label
+                >文件格式<select id="output_format">
+                  <option value="">模型默认</option>
+                  <option>png</option>
+                  <option>jpeg</option>
+                  <option>webp</option>
+                </select></label
+              >
+            </div>
+            <label
+              >附加参数 · JSON<textarea
+                id="extra"
+                rows="2"
+                placeholder='{"seed": 42}'
+              ></textarea>
+            </label>
+            <small>仅填写供应商支持的参数，请勿填写密钥。</small>
+          </details>
+          <button class="primary" id="create">
+            <i data-icon="spark"></i>生成图片
+          </button>
+        </form>
+        <div class="panel results">
+          <div class="between">
+            <h2 id="previewTitle">作品预览</h2>
+            <button class="link" data-tab="gallery">打开画廊 →</button>
+          </div>
+          <div id="stage"></div>
+          <div id="caption"></div>
+          <div class="between"><b>最近生成</b><small id="total"></small></div>
+          <div id="recent" class="strip"></div>
+        </div>
+      </section>
+      <section id="gallery" hidden>
+        <div class="between heading">
+          <h1>画廊 <small id="count"></small></h1>
+          <div class="tools">
+            <input
+              type="search"
+              placeholder="搜索提示词、模型或参数"
+              id="q"
+              aria-label="搜索作品"
+            />
+            <select id="kind" aria-label="筛选类型">
+              <option value="">全部类型</option>
+              <option value="text">文生图</option>
+              <option value="bot">Bot 自拍</option>
+              <option value="edit">图片编辑</option>
+            </select>
+            <button id="favFilter"><i data-icon="heart"></i>收藏</button>
+          </div>
+        </div>
+        <div id="tiles" class="tiles"></div>
+        <button id="more" hidden>加载更多</button>
+      </section>
+      <section id="bot" hidden>
+        <div class="between heading">
+          <h1>Bot 形象</h1>
+          <button id="upload" class="primary">
+            <i data-icon="plus"></i>上传参考图
+          </button>
+        </div>
+        <input
+          type="file"
+          id="file"
+          accept="image/png,image/jpeg,image/webp"
+          hidden
+        />
+        <div class="panel identity">
+          <div id="portrait"></div>
+          <div>
+            <small>当前形象</small>
+            <h2 id="portraitTitle"></h2>
+            <p>
+              在工作台选择「Bot 自拍」，或在聊天中发送
+              <code>/自拍 在落地窗旁看雪</code
+              >。生成时会把这张图交给所选供应商。
+            </p>
+            <p>
+              支持 PNG、JPEG、WebP，每张不超过 32
+              MiB。更换后，已有作品仍保留原来的参考图。
+            </p>
+            <div class="tools">
+              <button id="take" class="primary">用这个形象自拍</button
+              ><button id="unset">停用参考图</button>
+            </div>
+          </div>
+        </div>
+        <h2 class="heading">历史参考图</h2>
+        <div class="tiles" id="refs"></div>
+      </section>
+      <section id="connect" hidden>
+        <div class="between heading">
+          <h1>供应商</h1>
+          <button class="primary" id="add">
+            <i data-icon="plus"></i>添加连接
+          </button>
+        </div>
+        <div id="connections"></div>
+        <p>
+          每个连接对应一个 OpenAI Images
+          兼容模型。聊天使用默认连接，工作台可单独选择。
+        </p>
+      </section>
+    </main>
+    <dialog id="providerBox">
+      <form class="modal" id="providerForm" autocomplete="off">
+        <div class="between">
+          <h2 id="configTitle">添加连接</h2>
+          <button type="button" data-close aria-label="关闭">×</button>
+        </div>
+        <label
+          >连接名称<input
+            id="name"
+            placeholder="例如 插画模型"
+            required
+            maxlength="64"
+        /></label>
+        <label
+          >接口根地址<input
+            id="base"
+            placeholder="https://example.org/v1"
+            type="url"
+            required
+        /></label>
+        <label
+          >模型 ID<input
+            id="model"
+            required
+            placeholder="请输入服务商提供的模型编号"
+        /></label>
+        <label
+          >API Key<input id="key" type="password" autocomplete="new-password"
+        /></label>
+        <small>保存后不再显示密钥。修改接口地址需重新填写。</small>
+        <label class="check"
+          ><input id="default" type="checkbox" />设为聊天默认连接</label
+        >
+        <button class="primary">保存连接</button>
+      </form>
+    </dialog>
+    <dialog id="details"></dialog>
+    <dialog id="tasks">
+      <div class="modal">
+        <div class="between">
+          <h2>最近任务</h2>
+          <button data-close aria-label="关闭">×</button>
+        </div>
+        <div id="jobs"></div>
+      </div>
+    </dialog>
+    <div id="notice" popover="manual" role="status"></div>
+  </body>
+</html>

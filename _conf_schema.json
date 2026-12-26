@@ -1,0 +1,23 @@
+{
+  "admin_only": {
+    "description": "仅管理员可在聊天中生图或调用绘图工具",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭会允许普通用户消耗生图额度。工作台始终通过 AstrBot 管理面板访问。"
+  },
+  "allow_tool": {
+    "description": "允许对话模型响应明确的绘图和自拍请求",
+    "type": "bool",
+    "default": true
+  },
+  "parallelism": {
+    "description": "最多同时进行的请求数（1–4）",
+    "type": "int",
+    "default": 2
+  },
+  "timeout": {
+    "description": "单次生成超时秒数（30–900）",
+    "type": "int",
+    "default": 300
+  }
+}
