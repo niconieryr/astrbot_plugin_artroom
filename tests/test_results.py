@@ -11,7 +11,9 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from astrbot_plugin_artroom.images import Problem
 from astrbot_plugin_artroom.library import Library
+from astrbot_plugin_artroom.numbering import ImageSession, decode_upload
 from astrbot_plugin_artroom.results import PREVIEW_BUDGET, image_result
 
 
@@ -75,9 +77,37 @@ class ResultTests(unittest.IsolatedAsyncioTestCase):
         await self.lib.db.close()
         await self.lib.open()
         self.assertEqual(await self.lib.recent_image(scope), last)
+        self.assertEqual(await self.lib.check_output(scope, last), last)
+        with self.assertRaises(Problem):
+            await self.lib.check_output("somebody_else", last)
+        with self.assertRaises(Problem):
+            await self.lib.check_output(scope, (await self.lib.store(self.raw))["id"])
         for i in range(4):
             other = fields.copy()
             other[i] = "different"
             self.assertFalse(await self.lib.recent_image(self.lib.chat_scope(*other)))
             other[i] = ""
             self.assertFalse(self.lib.chat_scope(*other))
+
+    def test_strict_selections(self):
+        session = ImageSession("scope")
+        session.targets[1] = {"key": "abc"}
+        for n in (1, "1", 1.0):
+            self.assertEqual(session.select(n, "scope")["key"], "abc")
+        for n in (None, 0, -1, 1.2, True, [], "file", "0", 2):
+            with self.assertRaises(Problem):
+                session.select(n, "scope")
+        with self.assertRaises(Problem):
+            session.select(1, "elsewhere")
+
+    def test_inline_only(self):
+        data = base64.b64encode(self.raw).decode("ascii")
+        self.assertEqual(decode_upload("data:image/png;base64," + data), self.raw)
+        for bad in (
+            "file:///private",
+            "https://example.org/",
+            "data:image/png;base64,!!!!",
+            "data:text/plain;base64,aGk=",
+        ):
+            with self.assertRaises(Problem):
+                decode_upload(bad)

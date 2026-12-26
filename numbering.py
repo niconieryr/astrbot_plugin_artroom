@@ -1,0 +1,52 @@
+"""Event-local contract with Tavern. Numbers and incoming media never go in settings."""
+
+import base64
+import binascii
+import re
+from dataclasses import dataclass, field
+
+from .images import MAX_FILE, Problem
+
+SESSION = "astrbot_plugin_artroom:images:v1"
+
+
+@dataclass(repr=False)
+class ImageSession:
+    scope: str
+    # Populated by Tavern from the exact provider-bound history, never tool arguments.
+    targets: dict = field(default_factory=dict)
+    delivered: dict = field(default_factory=dict)
+
+    def select(self, number, scope):
+        if isinstance(number, str) and re.fullmatch(r"[1-9][0-9]{0,5}", number):
+            number = int(number)
+        if isinstance(number, float) and number.is_integer():
+            number = int(number)
+        if (
+            not scope
+            or scope != self.scope
+            or type(number) is not int
+            or number < 1
+            or number not in self.targets
+        ):
+            raise Problem(
+                "这个图片编号不在你当前可修改的记录中，请确认编号或直接附图。"
+            )
+        return self.targets[number]
+
+
+def decode_upload(url):
+    """Only allow inline image bytes from host messages. Never resolve links or paths."""
+    header, separator, data = url.partition(",")
+    if (
+        not separator
+        or not re.fullmatch(
+            r"data:image/(png|jpeg|jpg|webp);base64", header, re.IGNORECASE
+        )
+        or len(data) > ((MAX_FILE + 2) // 3) * 4
+    ):
+        raise Problem("历史图片不可用，请重新发送 PNG、JPEG 或 WebP 原图。")
+    try:
+        return base64.b64decode(data, validate=True)
+    except (ValueError, binascii.Error):
+        raise Problem("历史图片无法读取，请重新发送原图。") from None

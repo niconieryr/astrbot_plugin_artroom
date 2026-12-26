@@ -47,6 +47,9 @@ class Library:
             info TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS assets_by_job ON assets(job);
         CREATE INDEX IF NOT EXISTS assets_newest ON assets(created DESC);
+        CREATE TABLE IF NOT EXISTS chat_outputs (
+            asset TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL);
         UPDATE jobs SET state='interrupted',finished=unixepoch(),error='任务中断，已保留完成的图片，未自动重试。'
         WHERE state IN ('queued','running');
         """)
@@ -75,11 +78,22 @@ class Library:
     async def remember(self, scope, image_id):
         if scope:
             await self.db.execute(
+                "INSERT OR IGNORE INTO chat_outputs(asset,scope) VALUES (?,?)",
+                (image_id, scope),
+            )
+            await self.db.execute(
                 "INSERT OR REPLACE INTO settings VALUES (?,?)", (scope, image_id)
             )
 
     async def recent_image(self, scope):
         return await self.setting(scope) if scope else ""
+
+    async def check_output(self, scope, image_id):
+        if not scope or not await self.first(
+            "SELECT 1 FROM chat_outputs WHERE asset=? AND scope=?", (image_id, scope)
+        ):
+            raise Problem("当前会话无法使用这张作品，请确认编号或直接附图。")
+        return image_id
 
     async def save_reply(self, job, text):
         await self.db.execute(

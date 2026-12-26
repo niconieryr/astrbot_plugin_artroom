@@ -21,6 +21,7 @@ from .images import (
     parameters,
 )
 from .library import Library, pack
+from .numbering import SESSION, ImageSession, decode_upload
 from .reactions import react
 from .results import HINT, guidance, image_result
 
@@ -30,7 +31,7 @@ REPLY_JOB = NAME + ":reply"
 TOOLS = ("artroom_draw", "artroom_selfie", "artroom_edit")
 
 
-async def attached_image(event):
+async def attached_image(event, position=None):
     """Only use a platform attachment, never a model-supplied path or URL."""
     chain = event.get_messages()
     pictures = [c for c in chain if isinstance(c, Image)] or [
@@ -44,6 +45,10 @@ async def attached_image(event):
         if any(isinstance(c, Reply) for c in chain):
             raise Problem("引用消息里没有读到图片，请直接附图或引用原图。")
         return None
+    if position is not None:
+        if position >= len(pictures):
+            raise Problem("本条消息的图片顺序无法确认，请重新附图。")
+        pictures = [pictures[position]]
     if len(pictures) > 1:
         raise Problem("收到了多张图片，请单独发送需要修改的那一张。")
 
@@ -199,7 +204,7 @@ class ArtRoom(Star):
             event.unified_msg_origin, event.get_self_id(), cid, event.get_sender_id()
         )
 
-    @filter.on_llm_request()
+    @filter.on_llm_request(priority=10)
     async def hint(self, event: AstrMessageEvent, req):
         if (
             self.closed
@@ -209,6 +214,8 @@ class ArtRoom(Star):
         ):
             return
         scope = self.scope(event, getattr(req.conversation, "cid", None))
+        if scope:
+            event.set_extra(SESSION, ImageSession(scope))
         if await self.library.recent_image(scope):
             req.extra_user_content_parts.append(TextPart(text=HINT).mark_as_temp())
 
@@ -226,6 +233,37 @@ class ArtRoom(Star):
         if text:
             await self.library.save_reply(job, text)
             event.set_extra(REPLY_JOB, None)
+
+    async def edit_source(self, event, scope, number):
+        session = event.get_extra(SESSION)
+        key = ""
+        if number is not None:
+            if not session:
+                raise Problem("本轮没有可用的图片编号，请引用图片或附图。")
+            target = session.select(number, scope)
+            key = target["key"]
+            if "upload" not in target:
+                return await self.library.check_output(scope, key), key
+            raw = None
+            if "position" in target:
+                raw = await attached_image(event, target["position"])
+            if raw is None:
+                raw = await asyncio.to_thread(decode_upload, target["upload"])
+        else:
+            raw = await attached_image(event)
+            if raw is None:
+                recent = await self.library.recent_image(scope)
+                if not recent:
+                    raise Problem(
+                        "当前对话里没有你上一张作品，请附图或引用要修改的图片。"
+                    )
+                return recent, recent
+            if session:
+                live = [v for v in session.targets.values() if v.get("current")]
+                if len(live) == 1:
+                    key = live[0]["key"]
+        asset = await self.library.store(raw, edit_input=True)
+        return asset["id"], key
 
     async def submit(self, body, source="studio", original="", event=None, scope=""):
         if self.closed or len(self.pending) >= 12:
@@ -247,17 +285,11 @@ class ArtRoom(Star):
         prompt, payload = parameters(body, provider, mode, identity)
         if provider["key"] in pack(payload) or provider["key"] in original:
             raise Problem("请勿在提示词或参数中填写密钥。")
+        parent = ""
         if mode == "edit" and event is not None:
-            raw = await attached_image(event)
-            if raw is not None:
-                asset = await lib.store(raw, edit_input=True)
-                ref_id = asset["id"]
-            else:
-                ref_id = await lib.recent_image(scope)
-                if not ref_id:
-                    raise Problem(
-                        "当前对话里没有你上一张作品，请附图或引用要修改的图片。"
-                    )
+            ref_id, parent = await self.edit_source(
+                event, scope, body.get("image_number")
+            )
         if mode != "text" and not ref_id:
             raise Problem("请先在工作台设置 Bot 形象或选择参考图。")
         reference = lib.path(await lib.asset(ref_id)) if ref_id else None
@@ -293,7 +325,17 @@ class ArtRoom(Star):
                 logger.warning(f"ArtRoom delivery {job}: {type(exc).__name__}")
                 raise Problem("图片已保存在画廊，但回图失败，请勿重新生成。") from None
             paths.append(path)
-        await lib.remember(scope, images[-1]["id"])
+        for image in images:
+            await lib.remember(scope, image["id"])
+        session = event.get_extra(SESSION)
+        if session and session.scope == scope:
+            session.delivered = {
+                "mode": mode,
+                "ids": [item["id"] for item in images],
+                "parent": parent,
+                "prompt": prompt,
+                "command": source == "command",
+            }
         event.set_extra(REPLY_JOB, job)
         return paths
 
@@ -335,7 +377,7 @@ class ArtRoom(Star):
         await lib.finish(job, detail, state, error)
         return saved, error
 
-    async def chat(self, event, prompt, mode, source):
+    async def chat(self, event, prompt, mode, source, image_number=None):
         if self.config.get("admin_only", True) and not event.is_admin():
             return "仅管理员可使用绘图功能。"
         if source == "tool" and not self.config.get("allow_tool", True):
@@ -356,12 +398,15 @@ class ArtRoom(Star):
                 cid = await manager.get_curr_conversation_id(origin)
             if not cid and source == "command":
                 cid = await manager.new_conversation(origin)
+            scope = self.scope(event, cid)
+            if scope and not event.get_extra(SESSION):
+                event.set_extra(SESSION, ImageSession(scope))
             paths = await self.submit(
-                {"prompt": prompt, "mode": mode},
+                {"prompt": prompt, "mode": mode, "image_number": image_number},
                 source,
                 event.get_message_str(),
                 event,
-                self.scope(event, cid),
+                scope,
             )
             delivered = True
             if source == "tool":
@@ -448,13 +493,16 @@ class ArtRoom(Star):
         return await self.chat(event, prompt, "bot", "tool")
 
     @filter.llm_tool(name="artroom_edit")
-    async def artroom_edit(self, event: AstrMessageEvent, prompt: str):
-        """用户要改图、换背景或接着修改刚才的作品时调用一次。自动读取附图、引用图，或本会话中该用户的上一张成图。没有附图也可以续改。已自动发图，看完结果后直接回复，不再发图。
+    async def artroom_edit(
+        self, event: AstrMessageEvent, prompt: str, image_number: int | None = None
+    ):
+        """用户要改图、换背景或续改时调用一次。指定某张时从本轮可见的图片标签选择，按内容或顺序找到对应的用户来图或画室作品。找不到、指代不明先询问。未指定时读取附图、引用图或本会话中该用户的上一张成图。已自动发图，看完后直接回复。
 
         Args:
             prompt(string): 明确要改的区域、目标效果和应保留的内容。仅改动用户指定的部分，保持其他主体、构图、风格一致。无需填写图片地址或路径。
+            image_number(number): 可选。本轮标签“图片 N”的正整数 N。明确选图时必填，优先于附图。不要照抄历史消息里的旧编号。普通续改时省略。
         """
-        return await self.chat(event, prompt, "edit", "tool")
+        return await self.chat(event, prompt, "edit", "tool", image_number)
 
     async def terminate(self):
         self.closed = True
