@@ -327,6 +327,7 @@ async function detail(id) {
     d
       ? `${d.original !== d.prompt ? words("用户原话", d.original) : ""}${words("提示词", d.prompt)}
   ${d.request.prompt !== d.prompt ? words("实际提交", d.request.prompt) : ""}${revised ? words("模型改写", revised) : ""}
+  ${d.start_message ? words("Bot 开场白" + (d.start_message.sent === false ? " · 发送未确认" : ""), d.start_message.text) : ""}
   ${d.afterword ? words("Bot 回应" + (d.afterword.fallback ? " · 备用文案" : "") + (d.afterword.sent === false ? " · 发送失败" : ""), d.afterword.text) : ""}
   ${d.ref ? `<button class="refcard" data-open="${d.ref}">${img(d.ref, "当时的参考图")}查看当时的参考图</button>` : ""}
   <details><summary>请求与返回参数</summary><pre>${esc(JSON.stringify({ endpoint: d.provider.base + d.route, request: d.request, response: d.response, image: a.response }, null, 2))}</pre></details>

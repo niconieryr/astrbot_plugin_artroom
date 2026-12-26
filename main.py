@@ -22,7 +22,7 @@ from .images import (
 )
 from .library import Library, pack
 from .numbering import SESSION, ImageSession, decode_upload
-from .reactions import react
+from .reactions import announce, react
 from .results import HINT, guidance, image_result
 
 NAME = "astrbot_plugin_artroom"
@@ -83,6 +83,8 @@ class ArtRoom(Star):
             tool = manager.get_func(name)
             if tool:
                 tool.execution_timeout = self.timeout + 240
+                # AstrBot 4.30's decorator supplies properties but no required list.
+                tool.parameters["required"] = ["prompt", "start_message"]
         for action in (
             "settings",
             "gallery",
@@ -307,8 +309,11 @@ class ArtRoom(Star):
         }
         if mode == "bot":
             detail["identity"] = identity
+        opening = body.get("start_message") if source == "tool" else None
         job = await lib.enqueue(detail)
-        task = asyncio.create_task(self.render(job, detail, provider, reference))
+        task = asyncio.create_task(
+            self.render(job, detail, provider, reference, event, opening)
+        )
         self.pending.add(task)
         task.add_done_callback(self.pending.discard)
         if event is None:
@@ -339,10 +344,14 @@ class ArtRoom(Star):
         event.set_extra(REPLY_JOB, job)
         return paths
 
-    async def render(self, job, detail, provider, reference):
+    async def render(self, job, detail, provider, reference, event, opening):
         lib = self.library
         saved, errors = [], []
         try:
+            if event and isinstance(opening, str) and provider["key"] not in opening:
+                message = await announce(event, opening)
+                if message:
+                    detail["start_message"] = message
             async with self.slots:
                 detail["started"] = time.time()
                 await lib.db.execute(
@@ -377,7 +386,9 @@ class ArtRoom(Star):
         await lib.finish(job, detail, state, error)
         return saved, error
 
-    async def chat(self, event, prompt, mode, source, image_number=None):
+    async def chat(
+        self, event, prompt, mode, source, image_number=None, start_message=""
+    ):
         if self.config.get("admin_only", True) and not event.is_admin():
             return "仅管理员可使用绘图功能。"
         if source == "tool" and not self.config.get("allow_tool", True):
@@ -402,7 +413,12 @@ class ArtRoom(Star):
             if scope and not event.get_extra(SESSION):
                 event.set_extra(SESSION, ImageSession(scope))
             paths = await self.submit(
-                {"prompt": prompt, "mode": mode, "image_number": image_number},
+                {
+                    "prompt": prompt,
+                    "mode": mode,
+                    "image_number": image_number,
+                    "start_message": start_message,
+                },
                 source,
                 event.get_message_str(),
                 event,
@@ -475,34 +491,51 @@ class ArtRoom(Star):
             yield result
 
     @filter.llm_tool(name="artroom_draw")
-    async def artroom_draw(self, event: AstrMessageEvent, prompt: str):
+    async def artroom_draw(
+        self, event: AstrMessageEvent, prompt: str, start_message: str = ""
+    ):
         """用户明确要求凭文字创作新图时调用一次，完成后自动发图。画你自己用 artroom_selfie，修改来图用 artroom_edit。仅讨论图片或询问能力时不调用。
 
         Args:
             prompt(string): 根据用户意图写一段完整画面描述，明确主体、动作、环境、构图、光线和风格。保留用户指定的细节和画面文字，省略无关对话。
+            start_message(string): 开画前直接发给对方的一句简短原话。按当前人设自然接话，不超过120字。不写提示词、不提前描述成图，不在正文重复。
         """
-        return await self.chat(event, prompt, "text", "tool")
+        return await self.chat(
+            event, prompt, "text", "tool", start_message=start_message
+        )
 
     @filter.llm_tool(name="artroom_selfie")
-    async def artroom_selfie(self, event: AstrMessageEvent, prompt: str):
+    async def artroom_selfie(
+        self, event: AstrMessageEvent, prompt: str, start_message: str = ""
+    ):
         """用户明确想看你本人、自拍或你在某个场景中的样子时调用一次。自动附上你的参考图和固定形象提示词，完成后自动发图。
 
         Args:
             prompt(string): 用当前对话写一个具体瞬间，交代地点、动作、表情、视角和光线。未指定时自然补全，保留用户要求的换装和画风。避免重复描述固定外貌、虚构另一套人设或粘贴聊天记录。
+            start_message(string): 拍照前直接发给对方的一句简短原话。按当前人设用第一人称自然接话，不超过120字。不写提示词、不提前描述照片，不在正文重复。
         """
-        return await self.chat(event, prompt, "bot", "tool")
+        return await self.chat(
+            event, prompt, "bot", "tool", start_message=start_message
+        )
 
     @filter.llm_tool(name="artroom_edit")
     async def artroom_edit(
-        self, event: AstrMessageEvent, prompt: str, image_number: int | None = None
+        self,
+        event: AstrMessageEvent,
+        prompt: str,
+        image_number: int | None = None,
+        start_message: str = "",
     ):
         """用户要改图、换背景或续改时调用一次。指定某张时从本轮可见的图片标签选择，按内容或顺序找到对应的用户来图或画室作品。找不到、指代不明先询问。未指定时读取附图、引用图或本会话中该用户的上一张成图。已自动发图，看完后直接回复。
 
         Args:
             prompt(string): 明确要改的区域、目标效果和应保留的内容。仅改动用户指定的部分，保持其他主体、构图、风格一致。无需填写图片地址或路径。
             image_number(number): 可选。本轮标签“图片 N”的正整数 N。明确选图时必填，优先于附图。不要照抄历史消息里的旧编号。普通续改时省略。
+            start_message(string): 动手改图前直接发给对方的一句简短原话。按当前人设回应修改要求，不超过120字。不写提示词、图片编号，不提前宣称改好，不在正文重复。
         """
-        return await self.chat(event, prompt, "edit", "tool", image_number)
+        return await self.chat(
+            event, prompt, "edit", "tool", image_number, start_message
+        )
 
     async def terminate(self):
         self.closed = True

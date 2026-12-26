@@ -1,7 +1,7 @@
 name: astrbot_plugin_artroom
 display_name: 光绘画室
 author: niconieryr
-version: "1.4.0"
+version: "1.5.0"
 desc: "OpenAI Images 生图工作台、Bot 参考图与可复用参数的私有画廊。"
 repo: https://github.com/niconieryr/astrbot_plugin_artroom
 astrbot_version: ">=4.30.5,<5"
