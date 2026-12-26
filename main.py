@@ -2,9 +2,11 @@
 
 import asyncio
 import time
+from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.message_components import Image, Reply
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import file_response, json_response, request
 
@@ -18,8 +20,37 @@ from .images import (
     parameters,
 )
 from .library import Library, pack
+from .reactions import react
 
 NAME = "astrbot_plugin_artroom"
+SUBMITTED = NAME + ":submitted"
+
+
+async def attached_image(event):
+    """Only use a platform attachment, never a model-supplied path or URL."""
+    chain = event.get_messages()
+    pictures = [c for c in chain if isinstance(c, Image)] or [
+        c
+        for reply in chain
+        if isinstance(reply, Reply)
+        for c in reply.chain or []
+        if isinstance(c, Image)
+    ]
+    if not pictures:
+        raise Problem("没有读到原图，请随消息附上一张图片，或引用含图的消息。")
+    if len(pictures) > 1:
+        raise Problem("收到了多张图片，请单独发送需要修改的那一张。")
+
+    def read(path):
+        with Path(path).open("rb") as f:
+            return f.read(MAX_FILE + 1)
+
+    try:
+        path = await asyncio.wait_for(pictures[0].convert_to_file_path(), timeout=30)
+        return await asyncio.to_thread(read, path)
+    except Exception as exc:  # noqa: BLE001 - adapters can include signed file URLs in errors
+        logger.warning(f"ArtRoom attachment: {type(exc).__name__}")
+        raise Problem("原图读取失败，请重新发送图片。") from None
 
 
 class ArtRoom(Star):
@@ -44,6 +75,7 @@ class ArtRoom(Star):
             "download",
             "record",
             "save",
+            "identity",
             "select",
             "favorite",
             "upload",
@@ -51,7 +83,8 @@ class ArtRoom(Star):
         ):
             method = (
                 "POST"
-                if action in {"save", "select", "favorite", "upload", "create"}
+                if action
+                in {"save", "identity", "select", "favorite", "upload", "create"}
                 else "GET"
             )
             self.context.register_web_api(
@@ -97,12 +130,16 @@ class ArtRoom(Star):
             asset = await lib.store(await upload.read(MAX_FILE + 1))
             await lib.select("bot", asset["id"])
             return asset
-        if action in {"save", "select", "favorite", "create"}:
+        if action in {"save", "identity", "select", "favorite", "create"}:
             body = await request.json()
             if not isinstance(body, dict):
                 raise Problem("请提供 JSON 对象。")
             if action == "save":
                 return {"id": await lib.save_provider(body)}
+            if action == "identity":
+                asset_id = field(body, "id")
+                await lib.save_identity(asset_id, field(body, "prompt", 4000))
+                return {"identity": await lib.identity(asset_id)}
             if action == "select":
                 await lib.select(field(body, "name"), field(body, "id"))
                 return {"saved": True}
@@ -150,12 +187,19 @@ class ArtRoom(Star):
         provider = await lib.provider(
             field(body, "provider") or await lib.setting("provider")
         )
-        prompt, payload = parameters(body, provider, mode)
+        ref_id = field(body, "ref") if mode != "text" else ""
+        identity = ""
+        if mode == "bot":
+            ref_id = ref_id or await lib.setting("bot")
+            if not ref_id:
+                raise Problem("请先在工作台设置 Bot 形象。")
+            identity = field(body, "identity", 4000) or await lib.identity(ref_id)
+        prompt, payload = parameters(body, provider, mode, identity)
         if provider["key"] in pack(payload) or provider["key"] in original:
             raise Problem("请勿在提示词或参数中填写密钥。")
-        ref_id = field(body, "ref") if mode != "text" else ""
-        if mode == "bot" and not ref_id:
-            ref_id = await lib.setting("bot")
+        if mode == "edit" and event is not None:
+            asset = await lib.store(await attached_image(event), edit_input=True)
+            ref_id = asset["id"]
         if mode != "text" and not ref_id:
             raise Problem("请先在工作台设置 Bot 形象或选择参考图。")
         reference = lib.path(await lib.asset(ref_id)) if ref_id else None
@@ -171,6 +215,8 @@ class ArtRoom(Star):
             "ref": ref_id,
             "request": payload,
         }
+        if mode == "bot":
+            detail["identity"] = identity
         job = await lib.enqueue(detail)
         task = asyncio.create_task(self.run(job, detail, provider, reference, event))
         self.pending.add(task)
@@ -178,6 +224,14 @@ class ArtRoom(Star):
         return job
 
     async def run(self, job, detail, provider, reference, event):
+        delivered = False
+        try:
+            delivered = await self.render(job, detail, provider, reference, event)
+        finally:
+            if detail["source"] == "tool":
+                await react(event, self.config, "success" if delivered else "failure")
+
+    async def render(self, job, detail, provider, reference, event):
         lib = self.library
         saved, errors = [], []
         try:
@@ -221,17 +275,34 @@ class ArtRoom(Star):
                     await event.send(event.plain_result("绘图提示 · " + errors[0]))
             except Exception as exc:  # noqa: BLE001 - never expose provider or adapter secrets
                 logger.warning(f"ArtRoom delivery {job}: {type(exc).__name__}")
+                return False
+        return state == "done"
 
     async def chat(self, event, prompt, mode, source):
         if self.config.get("admin_only", True) and not event.is_admin():
             return "仅管理员可使用绘图功能。"
+        if source == "tool" and not self.config.get("allow_tool", True):
+            return "绘图工具已关闭。"
+        if event.get_extra(SUBMITTED):
+            return "这条消息已处理，请勿重复调用绘图工具。"
+        event.set_extra(SUBMITTED, True)
+        submitted = False
         try:
+            if source == "tool":
+                await react(event, self.config, "start")
             await self.submit(
                 {"prompt": prompt, "mode": mode}, source, event.get_message_str(), event
             )
-            return "已开始绘制，完成后会在这里发图。"
+            submitted = True
         except Problem as exc:
             return str(exc)
+        except Exception as exc:  # noqa: BLE001 - avoid leaking event or provider details
+            logger.error(f"ArtRoom submission: {type(exc).__name__}")
+            return "未能提交任务，请检查画室状态。"
+        finally:
+            if source == "tool" and not submitted:
+                await react(event, self.config, "failure")
+        return "已开始绘制，完成后会在这里发图。"
 
     @filter.command("生图", alias={"画图"})
     async def draw(self, event: AstrMessageEvent):
@@ -251,19 +322,41 @@ class ArtRoom(Star):
         )
         yield event.plain_result(await self.chat(event, prompt, "bot", "command"))
 
+    @filter.command("改图")
+    async def edit(self, event: AstrMessageEvent):
+        """改图 <修改要求>，随消息附图或引用一张图。"""
+        parts = event.get_message_str().split(maxsplit=1)
+        if len(parts) < 2:
+            yield event.plain_result("请附上或引用一张图，例如 /改图 把背景换成海边")
+            return
+        yield event.plain_result(await self.chat(event, parts[1], "edit", "command"))
+
     @filter.llm_tool(name="artroom_draw")
-    async def artroom_draw(self, event: AstrMessageEvent, prompt: str, selfie: bool):
-        """仅当用户明确要求生成图片或给 Bot 拍照时调用一次。任务完成后自动回图，不要重复提交。
+    async def artroom_draw(self, event: AstrMessageEvent, prompt: str):
+        """用户明确要求凭文字创作新图时调用一次，完成后自动发图。画你自己用 artroom_selfie，修改来图用 artroom_edit。仅讨论图片或询问能力时不调用。
 
         Args:
-            prompt(string): 完整绘图描述，包括场景、动作、构图及用户的风格要求。
-            selfie(boolean): 用户想看 Bot 本人或要求自拍时为 true，普通文生图为 false。
+            prompt(string): 根据用户意图写一段完整画面描述，明确主体、动作、环境、构图、光线和风格。保留用户指定的细节和画面文字，省略无关对话。
         """
-        if not self.config.get("allow_tool", True):
-            return "绘图工具已关闭。"
-        return await self.chat(
-            event, prompt, "bot" if selfie is True else "text", "tool"
-        )
+        return await self.chat(event, prompt, "text", "tool")
+
+    @filter.llm_tool(name="artroom_selfie")
+    async def artroom_selfie(self, event: AstrMessageEvent, prompt: str):
+        """用户明确想看你本人、自拍或你在某个场景中的样子时调用一次。自动附上你的参考图和固定形象提示词，完成后自动发图。
+
+        Args:
+            prompt(string): 用当前对话写一个具体瞬间，交代地点、动作、表情、视角和光线。未指定时自然补全，保留用户要求的换装和画风。避免重复描述固定外貌、虚构另一套人设或粘贴聊天记录。
+        """
+        return await self.chat(event, prompt, "bot", "tool")
+
+    @filter.llm_tool(name="artroom_edit")
+    async def artroom_edit(self, event: AstrMessageEvent, prompt: str):
+        """用户明确要求修改随消息发送或引用的原图时调用一次。自动读取图片，完成后自动发图。缺图时请用户补图，不要改用其他工具。
+
+        Args:
+            prompt(string): 明确要改的区域、目标效果和应保留的内容。仅改动用户指定的部分，保持其他主体、构图、风格一致。无需填写图片地址或路径。
+        """
+        return await self.chat(event, prompt, "edit", "tool")
 
     async def terminate(self):
         self.closed = True

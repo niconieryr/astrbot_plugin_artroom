@@ -452,10 +452,21 @@ summary {
 }
 .identity {
   display: grid;
-  grid-template-columns: 35% 1fr;
+  grid-template-columns: 35% minmax(0, 1fr);
   align-items: center;
   gap: 32px;
   margin-bottom: 26px;
+}
+#identityForm {
+  display: grid;
+  gap: 9px;
+}
+#identityForm .tools {
+  flex-wrap: wrap;
+}
+#identityText {
+  max-height: 175px;
+  overflow: auto;
 }
 #portrait {
   height: 350px;

@@ -38,6 +38,10 @@
             <button type="button" data-mode="edit">图片编辑</button>
           </div>
           <button id="refcard" class="refcard" type="button" hidden></button>
+          <details id="identityPreview" hidden>
+            <summary id="identityTitle">自动附加形象提示词</summary>
+            <div id="identityText" class="words"></div>
+          </details>
           <label
             >画面描述<textarea
               id="prompt"
@@ -177,9 +181,28 @@
               <code>/自拍 在落地窗旁看雪</code
               >。生成时会把这张图交给所选供应商。
             </p>
+            <form id="identityForm" hidden>
+              <label
+                >固定形象提示词
+                <textarea
+                  id="identityPrompt"
+                  rows="5"
+                  maxlength="4000"
+                ></textarea>
+              </label>
+              <small
+                >跟随这张参考图保存。自拍时由 Bot
+                根据对话另写场景和动作，工作台可直接填写画面描述。</small
+              >
+              <div class="tools">
+                <button class="primary" id="saveIdentity">保存提示词</button>
+                <button class="link" type="button" id="resetIdentity">
+                  填入通用提示词
+                </button>
+              </div>
+            </form>
             <p>
-              支持 PNG、JPEG、WebP，每张不超过 32
-              MiB。更换后，已有作品仍保留原来的参考图。
+              支持 PNG、JPEG、WebP，单张不超过 32 MiB。换图后可从历史记录切回。
             </p>
             <div class="tools">
               <button id="take" class="primary">用这个形象自拍</button

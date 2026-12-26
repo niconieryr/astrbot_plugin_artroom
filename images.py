@@ -26,7 +26,11 @@ SENSITIVE = re.compile(
     r"key|authorization|signature|token(?!s)|credential|secret|password|header|cookie|bearer|base64|b64_json|^url$|^data$|edit_state",
     re.IGNORECASE,
 )
-IDENTITY = "使用所附参考图中的角色作为唯一的 Bot 形象，保持角色的外貌、五官、发型和标志性特征一致。按以下要求重新构图：\n"
+IDENTITY = (
+    "画出参考图中的同一位角色，保持脸型、发型、瞳色、身形比例和标志性细节。"
+    "默认沿用原图的服装与画风，按本次要求调整。"
+    "根据场景自然安排姿势、表情、光线和构图，避免照搬参考图的站姿和背景。"
+)
 
 
 def field(data, key, limit=128, default=""):
@@ -64,7 +68,7 @@ def endpoint(raw):
     return raw
 
 
-def parameters(body, provider, mode):
+def parameters(body, provider, mode, identity=IDENTITY):
     prompt = field(body, "prompt", 16000)
     if not prompt:
         raise Problem("请先填写提示词。")
@@ -78,7 +82,7 @@ def parameters(body, provider, mode):
         raise Problem("每次可生成 1–4 张。")
     payload = {
         "model": provider["model"],
-        "prompt": (IDENTITY if mode == "bot" else "") + prompt,
+        "prompt": f"{identity}\n{prompt}" if mode == "bot" else prompt,
         "n": n,
     }
     if size:

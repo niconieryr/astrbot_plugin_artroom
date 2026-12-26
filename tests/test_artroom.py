@@ -92,8 +92,35 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(self.input_image, self.png)
                 self.assertEqual(
-                    self.input_prompt, (IDENTITY if mode == "bot" else "") + "cloud"
+                    self.input_prompt,
+                    (IDENTITY + "\n" if mode == "bot" else "") + "cloud",
                 )
+
+    async def test_private_identity_and_chat_inputs(self):
+        lib = self.library
+        await lib.save_provider(self.p)
+        first = await lib.store(self.png)
+        second = await lib.store(self.png)
+        edit = await lib.store(self.png, edit_input=True)
+        await lib.select("bot", first["id"])
+        await lib.save_identity(first["id"], "保留圆框眼镜")
+        with self.assertRaises(Problem):
+            await lib.save_identity(first["id"], self.p["key"])
+        before = await lib.settings()
+        self.assertEqual(before["identity"], "保留圆框眼镜")
+        self.assertNotIn(edit["id"], {a["id"] for a in before["refs"]})
+        self.assertEqual((await lib.asset(edit["id"]))["edit_input"], True)
+        await lib.select("bot", second["id"])
+        self.assertEqual((await lib.settings())["identity"], IDENTITY)
+        await lib.select("bot", first["id"])
+        self.assertEqual((await lib.settings())["identity"], before["identity"])
+        scene = "窗台上看书"
+        for mode in ("text", "edit", "bot"):
+            _, body = parameters({"prompt": scene}, self.p, mode, before["identity"])
+            expected = "保留圆框眼镜\n" + scene if mode == "bot" else scene
+            self.assertEqual(body["prompt"], expected)
+        await lib.save_identity(first["id"], "")
+        self.assertEqual((await lib.settings())["identity"], IDENTITY)
 
     async def test_snapshot(self):
         lib = self.library

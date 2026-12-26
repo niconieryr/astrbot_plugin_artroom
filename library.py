@@ -9,7 +9,7 @@ from pathlib import Path
 
 import aiosqlite
 
-from .images import Problem, endpoint, field, inspect_image
+from .images import IDENTITY, Problem, endpoint, field, inspect_image
 
 
 def uid():
@@ -106,23 +106,41 @@ class Library:
             await self.select("provider", key_id)
         return key_id
 
+    async def identity(self, asset_id):
+        return await self.setting("identity:" + asset_id) or IDENTITY
+
+    async def save_identity(self, asset_id, prompt):
+        await self.asset(asset_id)
+        if await self.first("SELECT 1 FROM providers WHERE instr(?, key)>0", (prompt,)):
+            raise Problem("请勿在形象提示词中填写密钥。")
+        await self.db.execute(
+            "INSERT OR REPLACE INTO settings VALUES (?,?)",
+            ("identity:" + asset_id, prompt),
+        )
+
     async def settings(self):
+        bot = await self.setting("bot")
         return {
             "providers": await self.rows(
                 "SELECT id,name,model,base FROM providers ORDER BY rowid"
             ),
             "provider": await self.setting("provider"),
-            "bot": await self.setting("bot"),
+            "bot": bot,
+            "identity": await self.identity(bot),
+            "default_identity": IDENTITY,
             "refs": [
                 json.loads(r["info"]) | {"created": r["created"]}
                 for r in await self.rows(
-                    "SELECT info,created FROM assets WHERE job IS NULL ORDER BY created DESC"
+                    """SELECT info,created FROM assets WHERE job IS NULL
+                    AND json_extract(info,'$.edit_input') IS NULL ORDER BY created DESC"""
                 )
             ],
         }
 
-    async def store(self, raw, job=None, response=None):
+    async def store(self, raw, job=None, response=None, *, edit_input=False):
         info = await asyncio.to_thread(inspect_image, raw, self.media, uid())
+        if edit_input:
+            info["edit_input"] = True
         if response is not None:
             info["response"] = response
         await self.db.execute(

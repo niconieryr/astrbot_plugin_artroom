@@ -10,6 +10,27 @@
     "type": "bool",
     "default": true
   },
+  "reactions": {
+    "description": "QQ 生图工具状态表情",
+    "type": "bool",
+    "default": true,
+    "hint": "模型调用画图、自拍或改图工具时，在发起请求的消息上贴开始和结果表情。需要 OneBot 支持贴表情。"
+  },
+  "emoji_start": {
+    "description": "开始调用的 QQ 表情 ID（默认奋斗）",
+    "type": "string",
+    "default": "30"
+  },
+  "emoji_success": {
+    "description": "成功回图的 QQ 表情 ID（默认赞）",
+    "type": "string",
+    "default": "76"
+  },
+  "emoji_failure": {
+    "description": "调用失败的 QQ 表情 ID（默认心碎）",
+    "type": "string",
+    "default": "67"
+  },
   "parallelism": {
     "description": "最多同时进行的请求数（1–4）",
     "type": "int",

@@ -42,10 +42,12 @@ const icon = (k) =>
 all("[data-icon]").forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
 const get = (route, params = {}) => bridge.apiGet(route, params);
 const post = (route, body) => bridge.apiPost(route, body);
+const defaultHint = $("prompt").placeholder;
 let config = { providers: [], refs: [] },
   mode = "text",
   size = "1024x1024",
   ref = "",
+  oldIdentity = "",
   tab = "make",
   selected = "",
   savedCount = 0;
@@ -122,13 +124,25 @@ function tabTo(next) {
   if (next === "bot" || next === "connect") settings();
   window.scrollTo(0, 0);
 }
-function setMode(next, id = "") {
+function setMode(next, id = "", previous = "") {
   mode = next;
   ref = id;
+  oldIdentity = previous;
   all("[data-mode]").forEach((el) =>
     el.classList.toggle("active", el.dataset.mode === mode),
   );
   const use = ref || (mode === "bot" ? config.bot : "");
+  $("identityPreview").hidden = mode !== "bot" || !use;
+  $("identityTitle").textContent = oldIdentity
+    ? "沿用当时的形象提示词"
+    : "自动附加形象提示词";
+  $("identityText").textContent = oldIdentity || config.identity || "";
+  $("prompt").placeholder =
+    mode === "bot"
+      ? "只写这次的场景，比如在落雪的车站回头微笑，半身近景，车窗映出暖光…"
+      : mode === "edit"
+        ? "写清想改哪里、改成什么样，以及需要保留的部分…"
+        : defaultHint;
   const title =
     mode === "edit"
       ? "从画廊选择需要编辑的作品"
@@ -194,6 +208,12 @@ async function settings(preferred = "") {
     ? "已启用参考图"
     : "尚未添加参考图";
   $("take").hidden = $("unset").hidden = !config.bot;
+  $("identityForm").hidden = !config.bot;
+  const input = $("identityPrompt");
+  if (input.dataset.ref !== config.bot || input.value === input.defaultValue) {
+    input.value = input.defaultValue = config.identity;
+    input.dataset.ref = config.bot;
+  }
   $("refs").innerHTML =
     config.refs
       .map(
@@ -202,7 +222,7 @@ async function settings(preferred = "") {
       )
       .join("") || '<div class="empty">上传的参考图将保存在这里。</div>';
   hydrate($("bot"));
-  setMode(mode, ref);
+  setMode(mode, ref, ref ? oldIdentity : "");
 }
 function heart(a) {
   return `<button class="link heart ${a.favorite ? "active" : ""}" data-fav="${a.id}" aria-pressed="${!!a.favorite}" aria-label="收藏作品">${icon("heart")}</button>`;
@@ -297,11 +317,12 @@ async function detail(id) {
   const line = (k, v) => `<dt>${k}</dt><dd>${esc(v)}</dd>`;
   const words = (k, v) => `<b>${k}</b><div class="words">${esc(v)}</div>`;
   const revised = a.response?.revised_prompt || d?.response?.revised_prompt;
+  const reported = d?.response?.model || a.response?.model;
   modal.innerHTML = `<div class="split"><div class="large">${img(id, "原图")}</div><div class="modal">
   <div class="between"><h2>${d ? "作品详情" : "参考图"}</h2><button data-close aria-label="关闭">×</button></div>
   <div class="tools"><button data-download="${id}" data-ext="${a.ext}">${icon("down")}原图</button>${d ? `<button data-record="${id}">下载记录</button>${heart(a)}` : ""}</div>
   <dl>${line("保存时间", time(a.created))}${line("实际尺寸", a.width + " × " + a.height + " · " + a.ext.toUpperCase())}
-  ${d ? line("来源", labels[d.source] + " · " + labels[d.mode]) + line("供应商", d.provider.name) + line("模型", d.provider.model) + line("用时", duration(j)) : ""}</dl>
+  ${d ? line("来源", labels[d.source] + " · " + labels[d.mode]) + line("供应商", d.provider.name) + line("请求模型", d.provider.model) + (reported && reported !== d.provider.model ? line("返回模型", reported) : "") + line("用时", duration(j)) : ""}</dl>
   ${
     d
       ? `${d.original !== d.prompt ? words("用户原话", d.original) : ""}${words("提示词", d.prompt)}
@@ -327,7 +348,11 @@ async function reuse(id) {
     job: { detail: d },
   } = await get("detail", { id });
   resetForm();
-  setMode(d.mode, d.ref);
+  const identity =
+    d.mode === "bot"
+      ? d.identity || d.request.prompt.slice(0, -d.prompt.length).trimEnd()
+      : "";
+  setMode(d.mode, d.ref, identity);
   $("prompt").value = d.prompt;
   const {
     model,
@@ -452,6 +477,25 @@ document.addEventListener("click", async (e) => {
   }
 });
 $("resetForm").onclick = resetForm;
+$("resetIdentity").onclick = () => {
+  $("identityPrompt").value = config.default_identity;
+  $("identityPrompt").focus();
+};
+$("identityForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const input = $("identityPrompt"),
+    id = input.dataset.ref,
+    prompt = input.value;
+  await busy($("saveIdentity"), async () => {
+    const result = await post("identity", { id, prompt });
+    if (config.bot === id) {
+      config.identity = input.defaultValue = result.identity;
+      if (input.value === prompt) input.value = result.identity;
+      setMode(mode, ref, oldIdentity);
+    }
+    toast("已为这张参考图保存形象提示词");
+  });
+};
 $("refcard").onclick = () => tabTo(mode === "bot" ? "bot" : "gallery");
 $("take").onclick = () => {
   setMode("bot");
@@ -543,6 +587,10 @@ $("generate").onsubmit = async (e) => {
     size: size === "custom" ? $("custom").value : size,
     n: Number($("n").value),
   };
+  if (mode === "bot") {
+    data.ref = ref || config.bot;
+    data.identity = oldIdentity || config.identity;
+  }
   for (const k of [
     "prompt",
     "provider",
