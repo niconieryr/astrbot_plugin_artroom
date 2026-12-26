@@ -5,12 +5,12 @@ import time
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
+from astrbot.api.agents import TextPart
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Image, Reply
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import file_response, json_response, request
 
-from .afterword import comment
 from .images import (
     MAX_FILE,
     Problem,
@@ -22,9 +22,12 @@ from .images import (
 )
 from .library import Library, pack
 from .reactions import react
+from .results import HINT, guidance, image_result
 
 NAME = "astrbot_plugin_artroom"
 SUBMITTED = NAME + ":submitted"
+REPLY_JOB = NAME + ":reply"
+TOOLS = ("artroom_draw", "artroom_selfie", "artroom_edit")
 
 
 async def attached_image(event):
@@ -38,7 +41,9 @@ async def attached_image(event):
         if isinstance(c, Image)
     ]
     if not pictures:
-        raise Problem("没有读到原图，请随消息附上一张图片，或引用含图的消息。")
+        if any(isinstance(c, Reply) for c in chain):
+            raise Problem("引用消息里没有读到图片，请直接附图或引用原图。")
+        return None
     if len(pictures) > 1:
         raise Problem("收到了多张图片，请单独发送需要修改的那一张。")
 
@@ -67,6 +72,12 @@ class ArtRoom(Star):
 
     async def initialize(self):
         await self.library.open()
+        # Keep the timeout local to these tools; include queue and file transfer time.
+        manager = self.context.get_llm_tool_manager()
+        for name in TOOLS:
+            tool = manager.get_func(name)
+            if tool:
+                tool.execution_timeout = self.timeout + 240
         for action in (
             "settings",
             "gallery",
@@ -178,7 +189,45 @@ class ArtRoom(Star):
             )
         return record
 
-    async def submit(self, body, source="studio", original="", event=None):
+    @property
+    def timeout(self):
+        return max(30, min(900, int(self.config.get("timeout", 300))))
+
+    @staticmethod
+    def scope(event, cid):
+        return Library.chat_scope(
+            event.unified_msg_origin, event.get_self_id(), cid, event.get_sender_id()
+        )
+
+    @filter.on_llm_request()
+    async def hint(self, event: AstrMessageEvent, req):
+        if (
+            self.closed
+            or not self.config.get("allow_tool", True)
+            or event.get_extra(SUBMITTED)
+            or (self.config.get("admin_only", True) and not event.is_admin())
+        ):
+            return
+        scope = self.scope(event, getattr(req.conversation, "cid", None))
+        if await self.library.recent_image(scope):
+            req.extra_user_content_parts.append(TextPart(text=HINT).mark_as_temp())
+
+    @filter.on_agent_done()
+    async def capture_reply(self, event: AstrMessageEvent, run_context, llm_response):
+        job = event.get_extra(REPLY_JOB)
+        if (
+            not job
+            or self.closed
+            or not llm_response
+            or llm_response.role != "assistant"
+        ):
+            return
+        text = (llm_response.completion_text or "").strip()
+        if text:
+            await self.library.save_reply(job, text)
+            event.set_extra(REPLY_JOB, None)
+
+    async def submit(self, body, source="studio", original="", event=None, scope=""):
         if self.closed or len(self.pending) >= 12:
             raise Problem("当前任务较多，请稍后再试。")
         lib = self.library
@@ -199,8 +248,16 @@ class ArtRoom(Star):
         if provider["key"] in pack(payload) or provider["key"] in original:
             raise Problem("请勿在提示词或参数中填写密钥。")
         if mode == "edit" and event is not None:
-            asset = await lib.store(await attached_image(event), edit_input=True)
-            ref_id = asset["id"]
+            raw = await attached_image(event)
+            if raw is not None:
+                asset = await lib.store(raw, edit_input=True)
+                ref_id = asset["id"]
+            else:
+                ref_id = await lib.recent_image(scope)
+                if not ref_id:
+                    raise Problem(
+                        "当前对话里没有你上一张作品，请附图或引用要修改的图片。"
+                    )
         if mode != "text" and not ref_id:
             raise Problem("请先在工作台设置 Bot 形象或选择参考图。")
         reference = lib.path(await lib.asset(ref_id)) if ref_id else None
@@ -219,43 +276,28 @@ class ArtRoom(Star):
         if mode == "bot":
             detail["identity"] = identity
         job = await lib.enqueue(detail)
-        task = asyncio.create_task(self.run(job, detail, provider, reference, event))
+        task = asyncio.create_task(self.render(job, detail, provider, reference))
         self.pending.add(task)
         task.add_done_callback(self.pending.discard)
-        return job
+        if event is None:
+            return job
+        images, error = await task
+        if not images:
+            raise Problem(error or "本次没有生成图片。")
+        paths = []
+        for image in images:
+            path = str(lib.path(image))
+            try:
+                await event.send(event.image_result(path))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"ArtRoom delivery {job}: {type(exc).__name__}")
+                raise Problem("图片已保存在画廊，但回图失败，请勿重新生成。") from None
+            paths.append(path)
+        await lib.remember(scope, images[-1]["id"])
+        event.set_extra(REPLY_JOB, job)
+        return paths
 
-    async def run(self, job, detail, provider, reference, event):
-        delivered = []
-        try:
-            delivered = await self.render(job, detail, provider, reference, event)
-        finally:
-            if detail["source"] == "tool":
-                await react(event, self.config, "success" if delivered else "failure")
-        if event is not None and delivered and self.config.get("afterword", True):
-            await self.follow_up(job, detail, event, delivered)
-
-    async def follow_up(self, job, detail, event, paths):
-        reply = await comment(
-            self.context,
-            event,
-            paths,
-            detail["mode"],
-            detail["prompt"],
-            self.config.get("afterword_provider", ""),
-        )
-        try:
-            await event.send(event.plain_result(reply["text"]))
-            reply["sent"] = True
-        except Exception as exc:  # noqa: BLE001 - do not retry uncertain deliveries
-            reply["sent"] = False
-            logger.warning(f"ArtRoom follow-up {job}: {type(exc).__name__}")
-        reply["time"] = time.time()
-        detail["afterword"] = reply
-        await self.library.db.execute(
-            "UPDATE jobs SET detail=? WHERE id=?", (pack(detail), job)
-        )
-
-    async def render(self, job, detail, provider, reference, event):
+    async def render(self, job, detail, provider, reference):
         lib = self.library
         saved, errors = [], []
         try:
@@ -265,9 +307,8 @@ class ArtRoom(Star):
                     "UPDATE jobs SET state='running',detail=? WHERE id=?",
                     (pack(detail), job),
                 )
-                timeout = max(30, min(900, int(self.config.get("timeout", 300))))
                 common, items = await generate(
-                    provider, detail["request"], reference, timeout
+                    provider, detail["request"], reference, self.timeout
                 )
                 detail["response"] = common
                 for index, item in enumerate(items):
@@ -290,20 +331,9 @@ class ArtRoom(Star):
             logger.error(f"ArtRoom {job}: {type(exc).__name__}")
             errors.append("任务处理异常，请核对服务商响应及磁盘空间。")
         state = ("partial" if saved else "failed") if errors else "done"
-        await lib.finish(job, detail, state, " ".join(dict.fromkeys(errors)))
-        sent = []
-        if event is not None:
-            try:
-                for image in saved:
-                    path = str(lib.path(image))
-                    await event.send(event.image_result(path))
-                    sent.append(path)
-                if errors:
-                    await event.send(event.plain_result("绘图提示 · " + errors[0]))
-            except Exception as exc:  # noqa: BLE001 - never expose provider or adapter secrets
-                logger.warning(f"ArtRoom delivery {job}: {type(exc).__name__}")
-                return []
-        return sent if state == "done" else []
+        error = " ".join(dict.fromkeys(errors))
+        await lib.finish(job, detail, state, error)
+        return saved, error
 
     async def chat(self, event, prompt, mode, source):
         if self.config.get("admin_only", True) and not event.is_admin():
@@ -313,23 +343,61 @@ class ArtRoom(Star):
         if event.get_extra(SUBMITTED):
             return "这条消息已处理，请勿重复调用绘图工具。"
         event.set_extra(SUBMITTED, True)
-        submitted = False
+        delivered = False
         try:
             if source == "tool":
                 await react(event, self.config, "start")
-            await self.submit(
-                {"prompt": prompt, "mode": mode}, source, event.get_message_str(), event
+            origin = event.unified_msg_origin
+            manager = self.context.conversation_manager
+            req = event.get_extra("provider_request")
+            conversation = getattr(req, "conversation", None)
+            cid = getattr(conversation, "cid", None)
+            if not cid:
+                cid = await manager.get_curr_conversation_id(origin)
+            if not cid and source == "command":
+                cid = await manager.new_conversation(origin)
+            paths = await self.submit(
+                {"prompt": prompt, "mode": mode},
+                source,
+                event.get_message_str(),
+                event,
+                self.scope(event, cid),
             )
-            submitted = True
+            delivered = True
+            if source == "tool":
+                return await asyncio.to_thread(image_result, paths, mode)
+            if not self.config.get("afterword", True):
+                return None
+            if await manager.get_curr_conversation_id(origin) != cid:
+                return None
+            conversation = await manager.get_conversation(origin, cid)
+            if conversation:
+                return event.request_llm(
+                    prompt=event.get_message_str(),
+                    image_urls=paths,
+                    conversation=conversation,
+                    system_prompt=guidance(mode),
+                )
+            return None
         except Problem as exc:
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - avoid leaking event or provider details
-            logger.error(f"ArtRoom submission: {type(exc).__name__}")
-            return "未能提交任务，请检查画室状态。"
+            logger.error(f"ArtRoom chat: {type(exc).__name__}")
+            if delivered:
+                return "图片已发送，但本轮无法查看成图，请勿重复生成。"
+            return "绘图任务处理异常，请先检查画室记录，避免重复扣费。"
         finally:
-            if source == "tool" and not submitted:
-                await react(event, self.config, "failure")
-        return "已开始绘制，完成后会在这里发图。"
+            if source == "tool":
+                await react(event, self.config, "success" if delivered else "failure")
+
+    async def command(self, event, prompt, mode):
+        if self.config.get("admin_only", True) and not event.is_admin():
+            yield event.plain_result("仅管理员可使用绘图功能。")
+            return
+        yield event.plain_result("已开始绘制，完成后会在这里发图。")
+        result = await self.chat(event, prompt, mode, "command")
+        if result is not None:
+            yield event.plain_result(result) if isinstance(result, str) else result
 
     @filter.command("生图", alias={"画图"})
     async def draw(self, event: AstrMessageEvent):
@@ -338,7 +406,8 @@ class ArtRoom(Star):
         if len(parts) < 2:
             yield event.plain_result("用法：/生图 雨夜的书店，暖色水彩")
             return
-        yield event.plain_result(await self.chat(event, parts[1], "text", "command"))
+        async for result in self.command(event, parts[1], "text"):
+            yield result
 
     @filter.command("自拍")
     async def selfie(self, event: AstrMessageEvent):
@@ -347,16 +416,18 @@ class ArtRoom(Star):
         prompt = (
             parts[1] if len(parts) > 1 else "在窗边自然地看向镜头，半身自拍，柔和日光。"
         )
-        yield event.plain_result(await self.chat(event, prompt, "bot", "command"))
+        async for result in self.command(event, prompt, "bot"):
+            yield result
 
     @filter.command("改图")
     async def edit(self, event: AstrMessageEvent):
-        """改图 <修改要求>，随消息附图或引用一张图。"""
+        """改图 <修改要求>，附图、引用或继续修改自己的上一张作品。"""
         parts = event.get_message_str().split(maxsplit=1)
         if len(parts) < 2:
             yield event.plain_result("请附上或引用一张图，例如 /改图 把背景换成海边")
             return
-        yield event.plain_result(await self.chat(event, parts[1], "edit", "command"))
+        async for result in self.command(event, parts[1], "edit"):
+            yield result
 
     @filter.llm_tool(name="artroom_draw")
     async def artroom_draw(self, event: AstrMessageEvent, prompt: str):
@@ -378,7 +449,7 @@ class ArtRoom(Star):
 
     @filter.llm_tool(name="artroom_edit")
     async def artroom_edit(self, event: AstrMessageEvent, prompt: str):
-        """用户明确要求修改随消息发送或引用的原图时调用一次。自动读取图片，完成后自动发图。缺图时请用户补图，不要改用其他工具。
+        """用户要改图、换背景或接着修改刚才的作品时调用一次。自动读取附图、引用图，或本会话中该用户的上一张成图。没有附图也可以续改。已自动发图，看完结果后直接回复，不再发图。
 
         Args:
             prompt(string): 明确要改的区域、目标效果和应保留的内容。仅改动用户指定的部分，保持其他主体、构图、风格一致。无需填写图片地址或路径。

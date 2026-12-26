@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import time
 import uuid
@@ -60,6 +61,31 @@ class Library:
     async def setting(self, name):
         row = await self.first("SELECT value FROM settings WHERE name=?", (name,))
         return row["value"] if row else ""
+
+    @staticmethod
+    def chat_scope(origin, bot_id, conversation_id, sender_id):
+        fields = [origin, bot_id, conversation_id, sender_id]
+        if not all(fields):
+            return ""
+        return (
+            "recent:"
+            + hashlib.sha256(pack(list(map(str, fields))).encode()).hexdigest()
+        )
+
+    async def remember(self, scope, image_id):
+        if scope:
+            await self.db.execute(
+                "INSERT OR REPLACE INTO settings VALUES (?,?)", (scope, image_id)
+            )
+
+    async def recent_image(self, scope):
+        return await self.setting(scope) if scope else ""
+
+    async def save_reply(self, job, text):
+        await self.db.execute(
+            "UPDATE jobs SET detail=json_set(detail,'$.afterword',json(?)) WHERE id=?",
+            (pack({"text": text, "time": time.time(), "source": "agent"}), job),
+        )
 
     async def select(self, name, value):
         if name == "provider":
