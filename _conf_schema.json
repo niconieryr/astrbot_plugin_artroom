@@ -10,6 +10,19 @@
     "type": "bool",
     "default": true
   },
+  "afterword": {
+    "description": "发图后让 Bot 看图说一句话",
+    "type": "bool",
+    "default": true,
+    "hint": "聊天回图成功后，额外调用一次识图模型，沿用当前人格。工作台不触发。"
+  },
+  "afterword_provider": {
+    "description": "看图回复模型",
+    "type": "string",
+    "_special": "select_provider",
+    "default": "",
+    "hint": "留空跟随当前对话模型，也可以指定一个支持图片输入的模型。"
+  },
   "reactions": {
     "description": "QQ 生图工具状态表情",
     "type": "bool",

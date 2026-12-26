@@ -10,6 +10,7 @@ from astrbot.api.message_components import Image, Reply
 from astrbot.api.star import Context, Star, StarTools
 from astrbot.api.web import file_response, json_response, request
 
+from .afterword import comment
 from .images import (
     MAX_FILE,
     Problem,
@@ -224,12 +225,35 @@ class ArtRoom(Star):
         return job
 
     async def run(self, job, detail, provider, reference, event):
-        delivered = False
+        delivered = []
         try:
             delivered = await self.render(job, detail, provider, reference, event)
         finally:
             if detail["source"] == "tool":
                 await react(event, self.config, "success" if delivered else "failure")
+        if event is not None and delivered and self.config.get("afterword", True):
+            await self.follow_up(job, detail, event, delivered)
+
+    async def follow_up(self, job, detail, event, paths):
+        reply = await comment(
+            self.context,
+            event,
+            paths,
+            detail["mode"],
+            detail["prompt"],
+            self.config.get("afterword_provider", ""),
+        )
+        try:
+            await event.send(event.plain_result(reply["text"]))
+            reply["sent"] = True
+        except Exception as exc:  # noqa: BLE001 - do not retry uncertain deliveries
+            reply["sent"] = False
+            logger.warning(f"ArtRoom follow-up {job}: {type(exc).__name__}")
+        reply["time"] = time.time()
+        detail["afterword"] = reply
+        await self.library.db.execute(
+            "UPDATE jobs SET detail=? WHERE id=?", (pack(detail), job)
+        )
 
     async def render(self, job, detail, provider, reference, event):
         lib = self.library
@@ -267,16 +291,19 @@ class ArtRoom(Star):
             errors.append("任务处理异常，请核对服务商响应及磁盘空间。")
         state = ("partial" if saved else "failed") if errors else "done"
         await lib.finish(job, detail, state, " ".join(dict.fromkeys(errors)))
-        if event:
+        sent = []
+        if event is not None:
             try:
                 for image in saved:
-                    await event.send(event.image_result(str(lib.path(image))))
+                    path = str(lib.path(image))
+                    await event.send(event.image_result(path))
+                    sent.append(path)
                 if errors:
                     await event.send(event.plain_result("绘图提示 · " + errors[0]))
             except Exception as exc:  # noqa: BLE001 - never expose provider or adapter secrets
                 logger.warning(f"ArtRoom delivery {job}: {type(exc).__name__}")
-                return False
-        return state == "done"
+                return []
+        return sent if state == "done" else []
 
     async def chat(self, event, prompt, mode, source):
         if self.config.get("admin_only", True) and not event.is_admin():
