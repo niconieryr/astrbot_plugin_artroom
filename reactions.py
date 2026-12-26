@@ -1,34 +1,12 @@
-"""QQ feedback for an image request. Delivery errors must not abort the drawing."""
+"""Native QQ message reactions, isolated from image generation and delivery."""
 
 import asyncio
 import logging
-import time
 
 log = logging.getLogger(__name__)
 
 # Keep clear of the reservation markers used by video parsers.
 FACES = {"start": "30", "success": "76", "failure": "67"}
-
-
-async def announce(event, text):
-    """Send one plain message to the triggering chat before waiting for a slot."""
-    if not isinstance(text, str) or not text.strip():
-        return None
-    text = " ".join(text.split())
-    if len(text) > 120 or "\0" in text:
-        return None
-    try:
-        platform = event.get_platform_name().lower()
-        if not any(p in platform for p in ("aiocqhttp", "onebot", "qqofficial")):
-            return None
-        async with asyncio.timeout(5):
-            await event.send(event.plain_result(text))
-    except Exception as exc:  # noqa: BLE001 - adapter errors may contain private data
-        log.warning("ArtRoom start message failed (%s)", type(exc).__name__)
-        sent = False
-    else:
-        sent = True
-    return {"text": text, "time": time.time(), "sent": sent}
 
 
 async def react(event, config, phase):

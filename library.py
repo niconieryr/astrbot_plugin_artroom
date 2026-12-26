@@ -95,10 +95,19 @@ class Library:
             raise Problem("当前会话无法使用这张作品，请确认编号或直接附图。")
         return image_id
 
-    async def save_reply(self, job, text):
+    async def save_reply(self, job, text, opening=""):
+        changes = {}
+        if opening:
+            changes["start_message"] = {"text": opening, "source": "agent"}
+        if text:
+            changes["afterword"] = {
+                "text": text,
+                "time": time.time(),
+                "source": "agent",
+            }
         await self.db.execute(
-            "UPDATE jobs SET detail=json_set(detail,'$.afterword',json(?)) WHERE id=?",
-            (pack({"text": text, "time": time.time(), "source": "agent"}), job),
+            "UPDATE jobs SET detail=json_patch(detail,?) WHERE id=?",
+            (pack(changes), job),
         )
 
     async def select(self, name, value):

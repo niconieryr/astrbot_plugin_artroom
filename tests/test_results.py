@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
@@ -14,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from astrbot_plugin_artroom.images import Problem
 from astrbot_plugin_artroom.library import Library
 from astrbot_plugin_artroom.numbering import ImageSession, decode_upload
-from astrbot_plugin_artroom.results import PREVIEW_BUDGET, image_result
+from astrbot_plugin_artroom.results import PREVIEW_BUDGET, image_result, native_opening
 
 
 class ResultTests(unittest.IsolatedAsyncioTestCase):
@@ -42,6 +43,46 @@ class ResultTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("第一人称", note.text)
         self.assertIn("不要再次发图", note.text)
         self.assertNotIn(str(self.lib.root), note.text)
+
+    async def test_native_opening_is_optional_and_scoped_to_drawing(self):
+        ns = SimpleNamespace
+        names = ("artroom_draw",)
+
+        def call(name, content):
+            return ns(
+                role="assistant",
+                tool_calls=[ns(function=ns(name=name))],
+                content=content,
+            )
+
+        history = [
+            call("artroom_draw", "上轮"),
+            ns(role="user"),
+            call("search", "查资料"),
+        ]
+        self.assertEqual(native_opening(history, names), "")
+        history.append(call("artroom_draw", None))
+        self.assertEqual(native_opening(history, names), "")
+        history[-1].content = [
+            ns(type="think", think="推理"),
+            ns(type="text", text="我来试试。"),
+            ns(type="text", text="临时提示", _no_save=True),
+        ]
+        history.extend(
+            [
+                ns(role="tool"),
+                ns(role="user", _turn_continuation=True),
+                ns(role="assistant", tool_calls=None, content="画好了。"),
+            ]
+        )
+        opening = native_opening(history, names)
+        self.assertEqual(opening, "我来试试。")
+        job = await self.lib.enqueue({"prompt": "画花"})
+        await self.lib.save_reply(job, "画好了。", opening)
+        saved = (await self.lib.job(job))["detail"]
+        self.assertEqual(saved["start_message"]["text"], opening)
+        self.assertEqual(saved["afterword"]["text"], "画好了。")
+        self.assertEqual(saved["prompt"], "画花")
 
     async def test_large_preview_preserves_original(self):
         buf = io.BytesIO()
