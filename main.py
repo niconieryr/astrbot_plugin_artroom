@@ -5,7 +5,6 @@ import time
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.agents import TextPart
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Image, Reply
 from astrbot.api.star import Context, Star, StarTools
@@ -23,7 +22,7 @@ from .images import (
 from .library import Library, pack
 from .numbering import SESSION, ImageSession, decode_upload
 from .reactions import react
-from .results import HINT, guidance, image_result, native_opening
+from .results import guidance, image_result, native_opening
 
 NAME = "astrbot_plugin_artroom"
 SUBMITTED = NAME + ":submitted"
@@ -217,8 +216,6 @@ class ArtRoom(Star):
         scope = self.scope(event, getattr(req.conversation, "cid", None))
         if scope:
             event.set_extra(SESSION, ImageSession(scope))
-        if await self.library.recent_image(scope):
-            req.extra_user_content_parts.append(TextPart(text=HINT).mark_as_temp())
 
     @filter.on_agent_done()
     async def capture_reply(self, event: AstrMessageEvent, run_context, llm_response):
