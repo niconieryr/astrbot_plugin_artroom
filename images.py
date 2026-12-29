@@ -8,6 +8,7 @@ import ipaddress
 import json
 import re
 import socket
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,6 +21,7 @@ class Problem(Exception):
 
 
 MAX_FILE = 32 * 1024 * 1024
+MAX_INPUTS = 16
 MAX_RESPONSE = 128 * 1024 * 1024
 TYPES = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 SENSITIVE = re.compile(
@@ -68,6 +70,17 @@ def endpoint(raw):
     return raw
 
 
+def references(body, mode):
+    values = body.get("reference_images")
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise Problem("参考图请按顺序填写数组。")
+    if len(values) + (mode != "text") > MAX_INPUTS:
+        raise Problem(f"含人设图或底图在内，每次最多使用 {MAX_INPUTS} 张图片。")
+    return values
+
+
 def parameters(body, provider, mode, identity=IDENTITY):
     prompt = field(body, "prompt", 16000)
     if not prompt:
@@ -85,6 +98,16 @@ def parameters(body, provider, mode, identity=IDENTITY):
         "prompt": f"{identity}\n{prompt}" if mode == "bot" else prompt,
         "n": n,
     }
+    if extra_count := len(references(body, mode)):
+        count = extra_count + (mode != "text")
+        role = {
+            "bot": "图1是角色人设，保持角色身份。其余图只提供本次指定的细节。",
+            "edit": "图1是待修改的底图，保留未要求修改的部分。其余图只作辅助参考。",
+            "text": "按描述分别提取指定特征，创作一幅新画面。",
+        }[mode]
+        payload["prompt"] = (
+            f"共 {count} 张输入图，按上传顺序从图1起编号。{role}\n" + payload["prompt"]
+        )
     if size:
         payload["size"] = size
     for key, options in (
@@ -115,6 +138,8 @@ def parameters(body, provider, mode, identity=IDENTITY):
                 "size",
                 "image",
                 "images",
+                "reference_images",
+                "image_number",
                 "mask",
                 "stream",
                 "quality",
@@ -267,36 +292,48 @@ def metadata(value, secret, level=0):
     return value
 
 
-async def generate(provider, payload, reference: Path | None, timeout):
-    headers = {"Authorization": "Bearer " + provider["key"]}
-    args = {}
-    route = "/images/generations"
-    if reference:
-        route = "/images/edits"
-        form = aiohttp.FormData()
-        for key, value in payload.items():
-            form.add_field(key, value if isinstance(value, str) else json.dumps(value))
+def multipart(payload, inputs, stack):
+    form = aiohttp.FormData()
+    for key, value in payload.items():
+        form.add_field(key, value if isinstance(value, str) else json.dumps(value))
+    for i, reference in enumerate(inputs, 1):
         ext = reference.suffix[1:]
         form.add_field(
-            "image",
-            await asyncio.to_thread(reference.read_bytes),
-            filename="reference." + ext,
+            "image" if len(inputs) == 1 else "image[]",
+            stack.enter_context(reference.open("rb")),
+            filename=f"reference-{i}.{ext}",
             content_type="image/" + ("jpeg" if ext == "jpg" else ext),
         )
-        args["data"] = form
-    else:
-        args["json"] = payload
+    return form
+
+
+async def generate(provider, payload, inputs: list[Path], timeout):
+    headers = {"Authorization": "Bearer " + provider["key"]}
+    route = "/images/edits" if inputs else "/images/generations"
     try:
-        async with (
-            aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=timeout)
-            ) as client,
-            client.post(
-                provider["base"] + route, headers=headers, allow_redirects=False, **args
-            ) as res,
-        ):
-            data = json.loads(await read_limited(res, MAX_RESPONSE))
-            request_id = res.headers.get("x-request-id")
+        with ExitStack() as stack:
+            args = (
+                {"data": multipart(payload, inputs, stack)}
+                if inputs
+                else {"json": payload}
+            )
+            async with (
+                aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=timeout)
+                ) as client,
+                client.post(
+                    provider["base"] + route,
+                    headers=headers,
+                    allow_redirects=False,
+                    **args,
+                ) as res,
+            ):
+                if len(inputs) > 1 and res.status in (400, 415, 422):
+                    raise Problem(
+                        f"供应商 HTTP {res.status}，请确认该模型支持多图编辑及 image[] 字段，并检查参数。未自动重试。"
+                    )
+                data = json.loads(await read_limited(res, MAX_RESPONSE))
+                request_id = res.headers.get("x-request-id")
     except (aiohttp.ClientError, TimeoutError):
         raise Problem(
             "供应商连接异常或超时，任务可能已计费，请核实后再提交。"

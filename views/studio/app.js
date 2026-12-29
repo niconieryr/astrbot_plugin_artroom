@@ -14,7 +14,7 @@ const time = (n) =>
   new Date(n * 1000).toLocaleString("zh-CN", { hour12: false });
 const duration = (j) => (j.finished - j.created).toFixed(1) + " 秒";
 const labels = {
-  text: "文生图",
+  text: "画图",
   bot: "Bot 自拍",
   edit: "图片编辑",
   studio: "工作台",
@@ -47,6 +47,8 @@ let config = { providers: [], refs: [] },
   mode = "text",
   size = "1024x1024",
   ref = "",
+  materials = [],
+  uploading = false,
   oldIdentity = "",
   tab = "make",
   selected = "",
@@ -124,6 +126,55 @@ function tabTo(next) {
   if (next === "bot" || next === "connect") settings();
   window.scrollTo(0, 0);
 }
+function materialLimit() {
+  return mode === "text" ? 16 : 15;
+}
+function renderMaterials() {
+  const offset = mode === "text" ? 1 : 2;
+  $("materialTitle").textContent = offset === 1 ? "参考图" : "辅助参考图";
+  $("materialHelp").textContent = materials.length
+    ? `已选 ${materials.length} / ${materialLimit()} 张。请在描述中按图号说明各图用途。`
+    : offset === 1
+      ? "可选，留空时只按文字作画。"
+      : "可选，从图 2 起依次参考服装、姿势或背景。";
+  $("materialList").innerHTML = materials
+    .map((id, i) => {
+      const label = "图 " + (i + offset);
+      return `<div class="material">
+      <button type="button" class="refcard" data-open="${esc(id)}">${img(id, label)}${label}</button>
+      <button type="button" class="link" aria-label="上移${label}" data-up="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+      <button type="button" class="link" aria-label="下移${label}" data-down="${i}" ${i === materials.length - 1 ? "disabled" : ""}>↓</button>
+      <button type="button" class="link" aria-label="移除${label}" data-remove="${i}">×</button>
+    </div>`;
+    })
+    .join("");
+  hydrate($("materialList"));
+}
+function addMaterial(id) {
+  const primary = ref || (mode === "bot" ? config.bot : "");
+  if (id === primary || materials.includes(id))
+    return toast("这张图片已经选中。");
+  if (materials.length >= materialLimit())
+    return toast("每次最多使用 16 张输入图。");
+  materials.push(id);
+  renderMaterials();
+  return true;
+}
+function inputCards(d) {
+  const inputs = [...(d.ref ? [d.ref] : []), ...(d.reference_images || [])];
+  if (!inputs.length) return "";
+  return `<div class="input-images"><b>输入图片 · 按提交顺序</b>${inputs
+    .map((id, i) => {
+      const label =
+        i === 0 && d.ref
+          ? d.mode === "bot"
+            ? "Bot 人设"
+            : "编辑底图"
+          : "参考图";
+      return `<button class="refcard" data-open="${esc(id)}">${img(id, label)}图 ${i + 1} · ${label}</button>`;
+    })
+    .join("")}</div>`;
+}
 function setMode(next, id = "", previous = "") {
   mode = next;
   ref = id;
@@ -132,6 +183,8 @@ function setMode(next, id = "", previous = "") {
     el.classList.toggle("active", el.dataset.mode === mode),
   );
   const use = ref || (mode === "bot" ? config.bot : "");
+  materials = materials.filter((id) => id !== use);
+  renderMaterials();
   $("identityPreview").hidden = mode !== "bot" || !use;
   $("identityTitle").textContent = oldIdentity
     ? "沿用当时的形象提示词"
@@ -153,7 +206,7 @@ function setMode(next, id = "", previous = "") {
         : "先设置 Bot 形象";
   $("refcard").hidden = mode === "text";
   $("refcard").innerHTML =
-    `${use ? img(use, "参考图") : icon("plus")}<span>${mode === "edit" && use ? "编辑这张作品" : title}<br><small>${use ? "点击更换" : "选择参考图"}</small></span>`;
+    `${use ? img(use, "参考图") : icon("plus")}<span>图 1 · ${mode === "edit" && use ? "编辑底图" : title}<br><small>${use ? "点击更换" : "选择参考图"}</small></span>`;
   hydrate($("refcard"));
 }
 function setSize(next) {
@@ -166,6 +219,7 @@ function setSize(next) {
     next === "custom" ? "" : next.replace("x", " × ");
 }
 function resetForm() {
+  materials = [];
   $("generate").reset();
   $("advanced").open = false;
   $("provider").value = config.provider || "";
@@ -250,7 +304,7 @@ async function gallery(append = false) {
         (a) => `<article class="tile">
     <button class="cover" data-open="${a.id}">${img(a.id)}</button>
     <div><b class="ellipsis">${esc(a.prompt)}</b><div class="between"><small class="ellipsis">${esc(a.model)}</small>${heart(a)}</div>
-    <div class="between"><small>${time(a.created)}</small><button class="link" data-edit="${a.id}">编辑</button></div></div></article>`,
+    <small>${time(a.created)}</small><div class="between"><button class="link" data-material="${a.id}">加为参考</button><button class="link" data-edit="${a.id}">编辑</button></div></div></article>`,
       )
       .join(""),
   );
@@ -329,12 +383,12 @@ async function detail(id) {
   ${d.request.prompt !== d.prompt ? words("实际提交", d.request.prompt) : ""}${revised ? words("模型改写", revised) : ""}
   ${d.start_message ? words("Bot 开场白" + (d.start_message.sent === false ? " · 发送未确认" : ""), d.start_message.text) : ""}
   ${d.afterword ? words("Bot 回应" + (d.afterword.fallback ? " · 备用文案" : "") + (d.afterword.sent === false ? " · 发送失败" : ""), d.afterword.text) : ""}
-  ${d.ref ? `<button class="refcard" data-open="${d.ref}">${img(d.ref, "当时的参考图")}查看当时的参考图</button>` : ""}
+  ${inputCards(d)}
   <details><summary>请求与返回参数</summary><pre>${esc(JSON.stringify({ endpoint: d.provider.base + d.route, request: d.request, response: d.response, image: a.response }, null, 2))}</pre></details>
   <div class="tools"><button class="primary" data-reuse="${id}">复用参数</button><button data-edit="${id}">用作底图</button></div>`
       : ""
   }
-  <button class="link" data-bot="${id}">设为 Bot 形象</button></div></div>`;
+  <div class="tools"><button class="link" data-material="${id}">加为参考</button><button class="link" data-bot="${id}">设为 Bot 形象</button></div></div></div>`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   hydrate(modal);
@@ -354,6 +408,7 @@ async function reuse(id) {
     d.mode === "bot"
       ? d.identity || d.request.prompt.slice(0, -d.prompt.length).trimEnd()
       : "";
+  materials = [...(d.reference_images || [])];
   setMode(d.mode, d.ref, identity);
   $("prompt").value = d.prompt;
   const {
@@ -428,6 +483,20 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.tab) tabTo(d.tab);
+  if (d.material && addMaterial(d.material)) {
+    $("details").close();
+    tabTo("make");
+  }
+  if ("remove" in d) {
+    materials.splice(Number(d.remove), 1);
+    renderMaterials();
+  }
+  if ("up" in d || "down" in d) {
+    const i = Number(d.up ?? d.down);
+    const j = i + ("up" in d ? -1 : 1);
+    [materials[i], materials[j]] = [materials[j], materials[i]];
+    renderMaterials();
+  }
   if (d.mode) setMode(d.mode);
   if (d.size) setSize(d.size);
   if (d.show) await showcase(d.show);
@@ -463,7 +532,7 @@ document.addEventListener("click", async (e) => {
   if (d.bot) {
     await post("select", { name: "bot", id: d.bot });
     $("details").close();
-    ref = "";
+    if (mode === "bot") ref = "";
     await settings();
     toast("已设为 Bot 形象");
   }
@@ -499,6 +568,32 @@ $("identityForm").onsubmit = async (e) => {
   });
 };
 $("refcard").onclick = () => tabTo(mode === "bot" ? "bot" : "gallery");
+$("addMaterial").onclick = () => $("materials").click();
+$("materials").onchange = async () => {
+  const files = Array.from($("materials").files);
+  $("materials").value = "";
+  if (!files.length) return;
+  if (files.length + materials.length > materialLimit())
+    return toast("含底图或人设图在内，最多使用 16 张图片。");
+  if (files.some((f) => f.size > 32 * 1024 * 1024))
+    return toast("每张参考图不能超过 32 MiB。");
+  await busy($("addMaterial"), async () => {
+    uploading = true;
+    $("addMaterial").textContent = "上传中…";
+    const selection = materials;
+    try {
+      for (const file of files) {
+        const asset = await bridge.upload("material", file);
+        if (selection !== materials)
+          return toast("参考图选择已改变，已停止本次添加。");
+        addMaterial(asset.id);
+      }
+    } finally {
+      uploading = false;
+      $("addMaterial").innerHTML = icon("plus") + "上传";
+    }
+  });
+};
 $("take").onclick = () => {
   setMode("bot");
   tabTo("make");
@@ -506,7 +601,7 @@ $("take").onclick = () => {
 };
 $("unset").onclick = async () => {
   await post("select", { name: "bot", id: "" });
-  ref = "";
+  if (mode === "bot") ref = "";
   await settings();
 };
 $("upload").onclick = () => $("file").click();
@@ -517,7 +612,7 @@ $("file").onchange = async () => {
   if (file.size > 32 * 1024 * 1024) return toast("图片不能超过 32 MiB。");
   await busy($("upload"), async () => {
     await bridge.upload("upload", file);
-    ref = "";
+    if (mode === "bot") ref = "";
     await settings();
     toast("参考图已保存并启用");
   });
@@ -564,6 +659,9 @@ $("queue").onclick = async () => {
 };
 $("generate").onsubmit = async (e) => {
   e.preventDefault();
+  if (uploading) return toast("请等待参考图上传完毕。");
+  if (materials.length > materialLimit())
+    return toast("含底图或人设图在内，最多使用 16 张图片。");
   if (!$("provider").value) {
     tabTo("connect");
     return toast("请先选择供应商。");
@@ -585,6 +683,7 @@ $("generate").onsubmit = async (e) => {
   const data = {
     mode,
     ref,
+    reference_images: [...materials],
     extra,
     size: size === "custom" ? $("custom").value : size,
     n: Number($("n").value),

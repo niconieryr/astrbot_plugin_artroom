@@ -29,10 +29,18 @@ class ImageSession:
             or number < 1
             or number not in self.targets
         ):
-            raise Problem(
-                "这个图片编号不在你当前可修改的记录中，请确认编号或直接附图。"
-            )
+            raise Problem("这个图片编号不在你当前可用的记录中，请确认编号或直接附图。")
         return self.targets[number]
+
+    async def select_many(self, numbers, scope, library):
+        """Resolve all numbers, including an explicit base, before saving any inputs."""
+        targets = [self.select(n, scope) for n in numbers]
+        if len({t["key"] for t in targets}) != len(targets):
+            raise Problem("图片编号重复，底图和辅助参考图请各选一次。")
+        for target in targets:
+            if "upload" not in target:
+                await library.check_output(scope, target["key"])
+        return targets
 
 
 def decode_upload(url):

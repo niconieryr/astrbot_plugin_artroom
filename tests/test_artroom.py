@@ -53,7 +53,14 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
         self.auth = req.headers["Authorization"]
         if req.match_info["action"] == "edits":
             form = await req.post()
-            self.input_image = form["image"].file.read()
+            if "image[]" in form:
+                self.assertNotIn("image", form)
+                inputs = form.getall("image[]")
+                self.inputs = [(part.content_type, part.file.read()) for part in inputs]
+                if form["prompt"] == "unsupported":
+                    return web.Response(status=422)
+            else:
+                self.input_image = form["image"].file.read()
             self.input_prompt = form["prompt"]
         else:
             self.body = await req.json()
@@ -78,7 +85,7 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
                 {"prompt": "cloud", "extra": {"seed": 71}}, self.p, mode
             )
             common, items = await generate(
-                self.p, body, None if mode == "text" else self.library.path(ref), 10
+                self.p, body, [] if mode == "text" else [self.library.path(ref)], 10
             )
             self.assertEqual(common, {"usage": {"total_tokens": 35}})
             self.assertEqual(self.auth, "Bearer " + self.p["key"])
@@ -95,6 +102,55 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
                     self.input_prompt,
                     (IDENTITY + "\n" if mode == "bot" else "") + "cloud",
                 )
+
+    async def test_ordered_multipart_and_roles(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (20, 30), "red").save(buf, "JPEG")
+        jpg = buf.getvalue()
+        files = [
+            self.library.path(await self.library.store(raw)) for raw in (jpg, self.png)
+        ]
+        for mode, role in (
+            ("bot", "图1是角色人设"),
+            ("edit", "图1是待修改"),
+            ("text", "创作一幅新画面"),
+        ):
+            prompt, body = parameters(
+                {
+                    "prompt": "参考图2的构图",
+                    "reference_images": [9, 7] if mode == "text" else [7],
+                },
+                self.p,
+                mode,
+                "固定形象",
+            )
+            self.assertIn(role, body["prompt"])
+            self.assertTrue(body["prompt"].endswith(prompt))
+            self.assertEqual("固定形象" in body["prompt"], mode == "bot")
+            self.assertNotIn("reference_images", body)
+            await generate(self.p, body, files, 10)
+            self.assertEqual(
+                self.inputs, [("image/jpeg", jpg), ("image/png", self.png)]
+            )
+            self.assertEqual(self.input_prompt, body["prompt"])
+
+    async def test_multi_rejected_without_fallback(self):
+        files = [
+            self.library.path(await self.library.store(self.png)) for _ in range(2)
+        ]
+        with self.assertRaisesRegex(Problem, "422"):
+            await generate(self.p, {"prompt": "unsupported"}, files, 10)
+        self.assertEqual(len(self.inputs), 2)
+        self.assertFalse(hasattr(self, "input_image") or hasattr(self, "body"))
+
+    def test_input_limit_counts_bot_or_base(self):
+        for mode in ("text", "bot", "edit"):
+            limit = 16 if mode == "text" else 15
+            body = {"prompt": "sky", "reference_images": list(range(1, limit + 1))}
+            parameters(body, self.p, mode)
+            for bad in (body["reference_images"] + [17], "1,2", {}, 1, False):
+                with self.assertRaises(Problem):
+                    parameters({**body, "reference_images": bad}, self.p, mode)
 
     async def test_private_identity_and_chat_inputs(self):
         lib = self.library
@@ -170,6 +226,7 @@ class ImageTests(unittest.IsolatedAsyncioTestCase):
             {"model": "new"},
             {"stream": True},
             {"size": "640x640"},
+            {"reference_images": "url"},
         ]:
             with self.assertRaises(Problem):
                 parameters({"prompt": "x", "extra": extra}, self.p, "text")

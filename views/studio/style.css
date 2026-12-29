@@ -282,6 +282,46 @@ summary {
   text-align: left;
   font-size: 13px;
 }
+.materials {
+  display: grid;
+  gap: 6px;
+}
+#materialList {
+  display: grid;
+  gap: 6px;
+  max-height: 224px;
+  overflow-y: auto;
+}
+#materialList:empty {
+  display: none;
+}
+.material {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--stage);
+  border-radius: 10px;
+  padding: 4px 6px;
+}
+.material .refcard {
+  flex: 1;
+  border: none;
+  padding: 2px;
+}
+.material .link {
+  font-size: 17px;
+  min-width: 30px;
+}
+.material .link:disabled {
+  cursor: default;
+}
+.input-images {
+  display: grid;
+  gap: 7px;
+}
+.tile .tools {
+  gap: 6px;
+}
 .refcard img,
 .job img {
   width: 48px;

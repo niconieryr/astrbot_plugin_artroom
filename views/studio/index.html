@@ -31,9 +31,7 @@
             <button id="resetForm" type="button" class="link">重置</button>
           </div>
           <div class="switch" id="modes">
-            <button type="button" data-mode="text" class="active">
-              文生图
-            </button>
+            <button type="button" data-mode="text" class="active">画图</button>
             <button type="button" data-mode="bot">Bot 自拍</button>
             <button type="button" data-mode="edit">图片编辑</button>
           </div>
@@ -42,6 +40,28 @@
             <summary id="identityTitle">自动附加形象提示词</summary>
             <div id="identityText" class="words"></div>
           </details>
+          <div class="materials">
+            <div class="between">
+              <b id="materialTitle">参考图</b>
+              <div class="tools">
+                <button type="button" class="link" data-tab="gallery">
+                  从画廊选
+                </button>
+                <button type="button" class="link" id="addMaterial">
+                  <i data-icon="plus"></i>上传
+                </button>
+              </div>
+            </div>
+            <input
+              type="file"
+              id="materials"
+              multiple
+              accept="image/png,image/jpeg,image/webp"
+              hidden
+            />
+            <div id="materialList"></div>
+            <small id="materialHelp"></small>
+          </div>
           <label
             >画面描述<textarea
               id="prompt"
@@ -148,7 +168,7 @@
             />
             <select id="kind" aria-label="筛选类型">
               <option value="">全部类型</option>
-              <option value="text">文生图</option>
+              <option value="text">画图</option>
               <option value="bot">Bot 自拍</option>
               <option value="edit">图片编辑</option>
             </select>

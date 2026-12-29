@@ -141,6 +141,24 @@ class ResultTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Problem):
             session.select(1, "elsewhere")
 
+    async def test_order_and_ownership_of_all_references(self):
+        session = ImageSession("scope")
+        session.targets = {
+            1: {"key": "upload", "upload": "inline"},
+            2: {"key": "mine"},
+            3: {"key": "other"},
+        }
+        own = await self.lib.store(self.raw)
+        session.targets[2]["key"] = own["id"]
+        await self.lib.remember("scope", own["id"])
+        selected = await session.select_many([2, 1], "scope", self.lib)
+        self.assertEqual([t["key"] for t in selected], [own["id"], "upload"])
+        for bad in ([1, 1.0], [1, "1"], [2, 3], [2, 8], [1, True], [1, "file:///x"]):
+            with self.assertRaises(Problem):
+                await session.select_many(bad, "scope", self.lib)
+        with self.assertRaises(Problem):
+            await session.select_many([1, 2], "other", self.lib)
+
     def test_inline_only(self):
         data = base64.b64encode(self.raw).decode("ascii")
         self.assertEqual(decode_upload("data:image/png;base64," + data), self.raw)
