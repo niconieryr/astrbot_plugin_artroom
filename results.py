@@ -10,13 +10,6 @@ from PIL import Image, ImageOps
 # Leave headroom below AstrBot 4.30's 2 MiB decoded-image budget per tool batch.
 PREVIEW_BUDGET = 1800 * 1024
 
-HINT = (
-    "画室已保存当前发言人在本对话中最近收到的一张作品。"
-    "可用 artroom_edit 续改。指定某张时按本轮图片标签填写 image_number，"
-    "只说刚才那张且没有其他来图时可省略编号。找不到指定图片时先确认。"
-    "仅在确实要求改图时调用，普通讨论不要出图。"
-)
-
 
 def native_opening(messages, tool_names):
     """Read the first drawing call's own public text, only in the current turn."""

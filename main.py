@@ -12,6 +12,7 @@ from astrbot.api.web import file_response, json_response, request
 
 from .images import (
     MAX_FILE,
+    MAX_INPUTS,
     Problem,
     field,
     generate,
@@ -21,14 +22,14 @@ from .images import (
     references,
 )
 from .library import Library, pack
-from .numbering import SESSION, ImageSession, decode_upload
+from .numbering import CHAT_MODES, SESSION, ImageSession, chat_request, decode_upload
 from .reactions import react
 from .results import guidance, image_result, native_opening
 
 NAME = "astrbot_plugin_artroom"
 SUBMITTED = NAME + ":submitted"
 REPLY_JOB = NAME + ":reply"
-TOOLS = ("artroom_draw", "artroom_selfie", "artroom_edit")
+TOOL = "artroom"
 
 
 async def attached_image(event, position=None):
@@ -77,13 +78,17 @@ class ArtRoom(Star):
 
     async def initialize(self):
         await self.library.open()
-        # Keep the timeout local to these tools; include queue and file transfer time.
+        # Allow time for queueing and file transfers on this tool only.
         manager = self.context.get_llm_tool_manager()
-        for name in TOOLS:
-            tool = manager.get_func(name)
-            if tool:
-                tool.execution_timeout = self.timeout + 240
-                tool.parameters["required"] = ["prompt"]
+        tool = manager.get_func(TOOL)
+        if tool:
+            tool.execution_timeout = self.timeout + 240
+            tool.parameters["required"] = ["mode", "prompt"]
+            fields = tool.parameters["properties"]
+            fields["mode"]["enum"] = list(CHAT_MODES)
+            fields["images"].update(
+                items={"type": "integer", "minimum": 1}, maxItems=MAX_INPUTS
+            )
         for action in (
             "settings",
             "gallery",
@@ -232,7 +237,7 @@ class ArtRoom(Star):
         job, source = pending
         opening = ""
         if source == "tool":
-            opening = native_opening(getattr(run_context, "messages", ()), TOOLS)
+            opening = native_opening(getattr(run_context, "messages", ()), (TOOL,))
         text = ""
         if llm_response and llm_response.role == "assistant":
             text = (llm_response.completion_text or "").strip()
@@ -255,10 +260,8 @@ class ArtRoom(Star):
 
         base = parent = ""
         if mode == "edit" and not explicit:
-            if any(t.get("current") for t in targets):
-                raise Problem(
-                    "本条来图已选作辅助参考，请用 image_number 另选需要修改的底图。"
-                )
+            if targets:
+                raise Problem("改图时请把底图编号放在 images 的第一位。")
             raw = await attached_image(event)
             if raw is None:
                 base = parent = await self.library.recent_image(scope)
@@ -413,9 +416,7 @@ class ArtRoom(Star):
         await lib.finish(job, detail, state, error)
         return saved, error
 
-    async def chat(
-        self, event, prompt, mode, source, image_number=None, reference_images=None
-    ):
+    async def chat(self, event, prompt, mode, source, images=None):
         if self.config.get("admin_only", True) and not event.is_admin():
             return "仅管理员可使用绘图功能。"
         if source == "tool" and not self.config.get("allow_tool", True):
@@ -427,6 +428,7 @@ class ArtRoom(Star):
         try:
             if source == "tool":
                 await react(event, self.config, "start")
+            body = chat_request(mode, prompt, images)
             origin = event.unified_msg_origin
             manager = self.context.conversation_manager
             req = event.get_extra("provider_request")
@@ -441,20 +443,11 @@ class ArtRoom(Star):
             if scope and not event.get_extra(SESSION):
                 event.set_extra(SESSION, session)
             paths = await self.submit(
-                {
-                    "prompt": prompt,
-                    "mode": mode,
-                    "image_number": image_number,
-                    "reference_images": reference_images,
-                },
-                source,
-                event.get_message_str(),
-                event,
-                scope,
+                body, source, event.get_message_str(), event, scope
             )
             delivered = True
             if source == "tool":
-                return await asyncio.to_thread(image_result, paths, mode)
+                return await asyncio.to_thread(image_result, paths, body["mode"])
             if not self.config.get("afterword", True):
                 return None
             if await manager.get_curr_conversation_id(origin) != cid:
@@ -465,7 +458,7 @@ class ArtRoom(Star):
                     prompt=event.get_message_str(),
                     image_urls=paths,
                     conversation=conversation,
-                    system_prompt=guidance(mode),
+                    system_prompt=guidance(body["mode"]),
                 )
             return None
         except Problem as exc:
@@ -495,7 +488,7 @@ class ArtRoom(Star):
         if len(parts) < 2:
             yield event.plain_result("用法：/生图 雨夜的书店，暖色水彩")
             return
-        async for result in self.command(event, parts[1], "text"):
+        async for result in self.command(event, parts[1], "draw"):
             yield result
 
     @filter.command("自拍")
@@ -505,7 +498,7 @@ class ArtRoom(Star):
         prompt = (
             parts[1] if len(parts) > 1 else "在窗边自然地看向镜头，半身自拍，柔和日光。"
         )
-        async for result in self.command(event, prompt, "bot"):
+        async for result in self.command(event, prompt, "selfie"):
             yield result
 
     @filter.command("改图")
@@ -518,58 +511,22 @@ class ArtRoom(Star):
         async for result in self.command(event, parts[1], "edit"):
             yield result
 
-    @filter.llm_tool(name="artroom_draw")
-    async def artroom_draw(
+    @filter.llm_tool(name=TOOL)
+    async def artroom(
         self,
         event: AstrMessageEvent,
+        mode: str,
         prompt: str,
-        reference_images: list[int] | None = None,
+        images: list[int] | None = None,
     ):
-        """用户明确要求从文字或一张、多张参考图创作新图时调用一次，完成后自动发图。画你自己用 artroom_selfie，修改已有底图用 artroom_edit。仅讨论图片或询问能力时不调用。指代不明时先确认要用哪张图。
+        """用户明确要求画图、自拍或改图时调用一次，完成后自动发图。仅讨论图片或询问能力时不调用。结合上下文和发言人选图，指代不明时先确认。
 
         Args:
-            prompt(string): 描述主体、动作、环境、构图、光线和风格，保留指定细节和画面文字。按本次传图顺序写各图用途，例如“图1的人物，图2的姿势，图3的画风”。不要沿用聊天编号。
-            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的正整数 N，最多16张，不重复。如 [7,2] 对应提示词里的图1和图2。纯文字创作省略。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
+            mode(string): draw 创作新图，可用参考图。selfie 画你自己或换装自拍，自动附上人设图和固定形象。edit 修改已有图片，包括修改之前的自拍。
+            prompt(string): 写明主体、动作、场景、光线、风格和要保留的细节。按实际传图顺序从图1编号，不沿用聊天编号。selfie 的图1始终是你，例如“图1的我穿图2的外套”。edit 的图1是底图，只改指定部分。
+            images(array[number]): 可选。按顺序填本轮“图片 N”的正整数 N，不重复。draw 全部作参考，最多16张。selfie 只填辅助图，最多15张，从图2起。edit 第一张必须是底图，其余作参考，共最多16张，例如 [8,3,5] 表示改图片8，参考图片3和5。省略或 [] 时，draw 纯文字创作，selfie 只用人设，edit 依次选附图、引用图、当前对话最近的画室成图。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 逐张回看，等收到“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
         """
-        return await self.chat(
-            event, prompt, "text", "tool", reference_images=reference_images
-        )
-
-    @filter.llm_tool(name="artroom_selfie")
-    async def artroom_selfie(
-        self,
-        event: AstrMessageEvent,
-        prompt: str,
-        reference_images: list[int] | None = None,
-    ):
-        """用户想看你本人、自拍、穿来图中的衣服或出现在某个场景时调用一次。自动附上人设图和固定形象提示词，完成后自动发图。指代不明时先确认要用哪张图。
-
-        Args:
-            prompt(string): 交代地点、动作、表情、视角和光线，保留换装和画风要求，无需复述固定外貌。图1始终是你，额外参考从图2开始，例如“图1的我穿上图2的外套，站在图3的街角”。不要沿用聊天编号。
-            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的正整数 N，最多15张，不重复。只选所需服装、场景等辅助图，不要填人设图。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
-        """
-        return await self.chat(
-            event, prompt, "bot", "tool", reference_images=reference_images
-        )
-
-    @filter.llm_tool(name="artroom_edit")
-    async def artroom_edit(
-        self,
-        event: AstrMessageEvent,
-        prompt: str,
-        image_number: int | None = None,
-        reference_images: list[int] | None = None,
-    ):
-        """用户要改图、换背景或续改时调用一次。根据上下文、发言人、画面和顺序从本轮图片标签选择底图，同群同一对话的成员可以互相接着改图。指代不明时先确认要用哪张图。省略编号时依次尝试附图、引用图、当前对话最近的画室成图。已自动发图，看完后直接回复。
-
-        Args:
-            prompt(string): 图1是底图，辅助参考从图2开始，按本次传图顺序写明用途，例如“保留图1的人物，把背景换成图2的海滩”。只改指定部分，不要沿用聊天编号。
-            image_number(number): 可选。底图在本轮“图片 N”中的正整数 N，优先于附图。根据上下文选图时填写对应编号。用本条来图作辅助时必填。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
-            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的辅助图编号，最多15张，不重复，不含底图。仅改一张图时省略。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
-        """
-        return await self.chat(
-            event, prompt, "edit", "tool", image_number, reference_images
-        )
+        return await self.chat(event, prompt, mode, "tool", images)
 
     async def terminate(self):
         self.closed = True

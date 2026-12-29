@@ -9,6 +9,27 @@ from .images import MAX_FILE, Problem
 from .library import Library
 
 SESSION = "astrbot_plugin_artroom:images:v1"
+CHAT_MODES = {"draw": "text", "selfie": "bot", "edit": "edit"}
+
+
+def chat_request(mode, prompt, images=None):
+    """Translate the single chat list to the studio's base and auxiliary inputs."""
+    if not isinstance(mode, str) or mode not in CHAT_MODES:
+        raise Problem("mode 请选择 draw、selfie 或 edit。")
+    if images is None:
+        images = []
+    if not isinstance(images, list) or any(
+        not (type(n) is int or (isinstance(n, float) and n.is_integer())) or n < 1
+        for n in images
+    ):
+        raise Problem("images 请按顺序填写本轮的正整数图片编号。")
+    explicit = mode == "edit" and bool(images)
+    return {
+        "mode": CHAT_MODES[mode],
+        "prompt": prompt,
+        "image_number": images[0] if explicit else None,
+        "reference_images": images[1:] if explicit else images,
+    }
 
 
 @dataclass(repr=False)

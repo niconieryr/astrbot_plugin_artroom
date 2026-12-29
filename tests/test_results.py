@@ -12,10 +12,58 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from astrbot_plugin_artroom.images import Problem
+from astrbot_plugin_artroom.images import Problem, parameters
 from astrbot_plugin_artroom.library import Library
-from astrbot_plugin_artroom.numbering import ImageSession, decode_upload
+from astrbot_plugin_artroom.numbering import ImageSession, chat_request, decode_upload
 from astrbot_plugin_artroom.results import PREVIEW_BUDGET, image_result, native_opening
+
+
+class ChatRequests(unittest.TestCase):
+    def test_image_order_and_prompt_follow_the_selected_mode(self):
+        for mode, stored, base, extras, rule in (
+            ("draw", "text", None, [8, 3, 5], "共 3 张输入图"),
+            ("selfie", "bot", None, [8, 3, 5], "共 4 张输入图"),
+            ("edit", "edit", 8, [3, 5], "共 3 张输入图"),
+        ):
+            with self.subTest(mode=mode):
+                numbers = [8, 3, 5]
+                body = chat_request(mode, "描述", numbers)
+                self.assertEqual(numbers, [8, 3, 5])
+                self.assertEqual(body["mode"], stored)
+                self.assertEqual(body["image_number"], base)
+                self.assertEqual(body["reference_images"], extras)
+                _, wire = parameters(body, {"model": "test"}, stored, "固定人设")
+                self.assertIn(rule, wire["prompt"])
+                self.assertEqual("固定人设" in wire["prompt"], mode == "selfie")
+                self.assertEqual("待修改的底图" in wire["prompt"], mode == "edit")
+                self.assertNotIn("images", wire)
+
+    def test_empty_selection_and_explicit_single_edit(self):
+        for mode in ("draw", "selfie", "edit"):
+            body = chat_request(mode, "test")
+            self.assertEqual(body, chat_request(mode, "test", []))
+            self.assertIsNone(body["image_number"])
+            self.assertEqual(body["reference_images"], [])
+        single = chat_request("edit", "test", [4])
+        self.assertEqual(single["image_number"], 4)
+        self.assertEqual(single["reference_images"], [])
+
+    def test_malformed_edit_never_becomes_an_implicit_edit(self):
+        for bad in (False, 0, {}, "1", [None], [0, 3], [True], [2.5], ["3"], [[1]]):
+            with self.subTest(images=bad), self.assertRaises(Problem):
+                chat_request("edit", "改背景", bad)
+        for mode in ("text", "bot", "", None, []):
+            with self.assertRaises(Problem):
+                chat_request(mode, "test")
+
+    def test_input_limit_includes_persona_and_edit_base(self):
+        for mode, limit in (("draw", 16), ("selfie", 15), ("edit", 16)):
+            images = list(range(1, limit + 1))
+            body = chat_request(mode, "test", images)
+            parameters(body, {"model": "test"}, body["mode"])
+            with self.assertRaises(Problem):
+                too_many = chat_request(mode, "test", images + [17])
+                parameters(too_many, {"model": "test"}, body["mode"])
 
 
 class ResultTests(unittest.IsolatedAsyncioTestCase):
@@ -46,7 +94,7 @@ class ResultTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_opening_is_optional_and_scoped_to_drawing(self):
         ns = SimpleNamespace
-        names = ("artroom_draw",)
+        names = ("artroom",)
 
         def call(name, content):
             return ns(
@@ -56,12 +104,12 @@ class ResultTests(unittest.IsolatedAsyncioTestCase):
             )
 
         history = [
-            call("artroom_draw", "上轮"),
+            call("artroom", "上轮"),
             ns(role="user"),
             call("search", "查资料"),
         ]
         self.assertEqual(native_opening(history, names), "")
-        history.append(call("artroom_draw", None))
+        history.append(call("artroom", None))
         self.assertEqual(native_opening(history, names), "")
         history[-1].content = [
             ns(type="think", think="推理"),
