@@ -66,10 +66,13 @@ class Library:
         return row["value"] if row else ""
 
     @staticmethod
-    def chat_scope(origin, bot_id, conversation_id, sender_id):
+    def chat_scope(origin, bot_id, conversation_id, sender_id, group_id=""):
         fields = [origin, bot_id, conversation_id, sender_id]
         if not all(fields):
             return ""
+        if group_id:
+            # Separate namespace even if a group and a private sender share an ID.
+            fields = [origin, bot_id, conversation_id, "group", group_id]
         return (
             "recent:"
             + hashlib.sha256(pack(list(map(str, fields))).encode()).hexdigest()
@@ -88,9 +91,10 @@ class Library:
     async def recent_image(self, scope):
         return await self.setting(scope) if scope else ""
 
-    async def check_output(self, scope, image_id):
+    async def check_output(self, scope, image_id, *, legacy_scope=None):
         if not scope or not await self.first(
-            "SELECT 1 FROM chat_outputs WHERE asset=? AND scope=?", (image_id, scope)
+            "SELECT 1 FROM chat_outputs WHERE asset=? AND scope IN (?,?)",
+            (image_id, scope, legacy_scope),
         ):
             raise Problem("当前会话无法使用这张作品，请确认编号或直接附图。")
         return image_id

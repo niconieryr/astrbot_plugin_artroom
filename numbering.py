@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from .images import MAX_FILE, Problem
+from .library import Library
 
 SESSION = "astrbot_plugin_artroom:images:v1"
 
@@ -16,6 +17,14 @@ class ImageSession:
     # Populated by Tavern from the exact provider-bound history, never tool arguments.
     targets: dict = field(default_factory=dict)
     delivered: dict = field(default_factory=dict)
+    group_context: tuple | None = None
+
+    @classmethod
+    def from_event(cls, event, cid):
+        context = (event.unified_msg_origin, event.get_self_id(), cid)
+        group = event.get_group_id()
+        scope = Library.chat_scope(*context, event.get_sender_id(), group)
+        return cls(scope, group_context=context if group and scope else None)
 
     def select(self, number, scope):
         if isinstance(number, str) and re.fullmatch(r"[1-9][0-9]{0,5}", number):
@@ -39,8 +48,24 @@ class ImageSession:
             raise Problem("图片编号重复，底图和辅助参考图请各选一次。")
         for target in targets:
             if "upload" not in target:
-                await library.check_output(scope, target["key"])
+                # Pre-1.8 outputs are indexed by sender. Only the matched Tavern
+                # note supplies that ID. Never accept a scope from a tool argument.
+                legacy = None
+                if self.group_context and target.get("legacy_sender"):
+                    legacy = Library.chat_scope(
+                        *self.group_context, target["legacy_sender"]
+                    )
+                await library.check_output(scope, target["key"], legacy_scope=legacy)
         return targets
+
+    async def previous_group_output(self, scope, library):
+        """Before the first shared delivery, resolve the last visible old work."""
+        if self.group_context:
+            for n in sorted(self.targets, reverse=True):
+                if "upload" not in self.targets[n]:
+                    (target,) = await self.select_many([n], scope, library)
+                    return target["key"]
+        return ""
 
 
 def decode_upload(url):

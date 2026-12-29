@@ -211,12 +211,6 @@ class ArtRoom(Star):
     def timeout(self):
         return max(30, min(900, int(self.config.get("timeout", 300))))
 
-    @staticmethod
-    def scope(event, cid):
-        return Library.chat_scope(
-            event.unified_msg_origin, event.get_self_id(), cid, event.get_sender_id()
-        )
-
     @filter.on_llm_request(priority=10)
     async def hint(self, event: AstrMessageEvent, req):
         if (
@@ -226,9 +220,9 @@ class ArtRoom(Star):
             or (self.config.get("admin_only", True) and not event.is_admin())
         ):
             return
-        scope = self.scope(event, getattr(req.conversation, "cid", None))
-        if scope:
-            event.set_extra(SESSION, ImageSession(scope))
+        session = ImageSession.from_event(event, getattr(req.conversation, "cid", None))
+        if session.scope:
+            event.set_extra(SESSION, session)
 
     @filter.on_agent_done()
     async def capture_reply(self, event: AstrMessageEvent, run_context, llm_response):
@@ -268,9 +262,13 @@ class ArtRoom(Star):
             raw = await attached_image(event)
             if raw is None:
                 base = parent = await self.library.recent_image(scope)
+                if not base and session:
+                    base = parent = await session.previous_group_output(
+                        scope, self.library
+                    )
                 if not base:
                     raise Problem(
-                        "当前对话里没有你上一张作品，请附图或引用要修改的图片。"
+                        "当前对话里没有可续改的画室作品，请附图或引用要修改的图片。"
                     )
             else:
                 base = (await self.library.store(raw, edit_input=True))["id"]
@@ -438,9 +436,10 @@ class ArtRoom(Star):
                 cid = await manager.get_curr_conversation_id(origin)
             if not cid and source == "command":
                 cid = await manager.new_conversation(origin)
-            scope = self.scope(event, cid)
+            session = ImageSession.from_event(event, cid)
+            scope = session.scope
             if scope and not event.get_extra(SESSION):
-                event.set_extra(SESSION, ImageSession(scope))
+                event.set_extra(SESSION, session)
             paths = await self.submit(
                 {
                     "prompt": prompt,
@@ -511,7 +510,7 @@ class ArtRoom(Star):
 
     @filter.command("改图")
     async def edit(self, event: AstrMessageEvent):
-        """改图 <修改要求>，附图、引用或继续修改自己的上一张作品。"""
+        """改图 <修改要求>，附图、引用或继续修改当前对话的上一张作品。"""
         parts = event.get_message_str().split(maxsplit=1)
         if len(parts) < 2:
             yield event.plain_result("请附上或引用一张图，例如 /改图 把背景换成海边")
@@ -561,11 +560,11 @@ class ArtRoom(Star):
         image_number: int | None = None,
         reference_images: list[int] | None = None,
     ):
-        """用户要改图、换背景或续改时调用一次。指定某张时从本轮可见的图片标签选择，按内容或顺序找到对应的用户来图或画室作品。找不到、指代不明先询问。未指定时读取附图、引用图或本会话中该用户的上一张成图。已自动发图，看完后直接回复。
+        """用户要改图、换背景或续改时调用一次。根据上下文、发言人、画面和顺序从本轮图片标签选择底图，同群同一对话的成员可以互相接着改图。找不到指定图片或指代不明先询问。省略编号时依次尝试附图、引用图、当前对话最近的画室成图。已自动发图，看完后直接回复。
 
         Args:
             prompt(string): 图1是底图，辅助参考从图2开始，按本次传图顺序写明用途，例如“保留图1的人物，把背景换成图2的海滩”。只改指定部分，不要沿用聊天编号。
-            image_number(number): 可选。底图在本轮“图片 N”中的正整数 N，优先于附图。指定底图或用本条来图作辅助时必填。普通续改可省略。
+            image_number(number): 可选。底图在本轮“图片 N”中的正整数 N，优先于附图。根据上下文选图时填写对应编号。用本条来图作辅助时必填。
             reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的辅助图编号，最多15张，不重复，不含底图。仅改一张图时省略。
         """
         return await self.chat(

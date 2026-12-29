@@ -130,6 +130,76 @@ class ResultTests(unittest.IsolatedAsyncioTestCase):
             other[i] = ""
             self.assertFalse(self.lib.chat_scope(*other))
 
+    @staticmethod
+    def session(sender="alice", group="group", origin="channel", bot="bot", cid="one"):
+        event = SimpleNamespace(
+            unified_msg_origin=origin,
+            get_self_id=lambda: bot,
+            get_sender_id=lambda: sender,
+            get_group_id=lambda: group,
+        )
+        return ImageSession.from_event(event, cid)
+
+    async def test_group_deliveries_and_latest_are_shared_only_in_one_chat(self):
+        a = self.session()
+        b = self.session(sender="bob")
+        self.assertTrue(a.scope)
+        self.assertEqual(a.scope, b.scope)
+        self.assertFalse(self.session(sender="").scope)
+        self.assertFalse(self.session(cid="").scope)
+        first, second = [(await self.lib.store(self.raw))["id"] for _ in range(2)]
+        await self.lib.remember(a.scope, first)
+        self.assertEqual(await self.lib.recent_image(b.scope), first)
+        await self.lib.remember(b.scope, second)
+        await self.lib.db.close()
+        await self.lib.open()
+        self.assertEqual(await self.lib.recent_image(a.scope), second)
+        a.targets = {1: {"key": first}, 2: {"key": second}}
+        self.assertEqual(
+            await a.select_many([2, 1], a.scope, self.lib),
+            [a.targets[2], a.targets[1]],
+        )
+        for other in (
+            self.session(group="elsewhere"),
+            self.session(group="", sender="group"),
+            self.session(origin="channel2"),
+            self.session(bot="bot2"),
+            self.session(cid="two"),
+        ):
+            self.assertFalse(await self.lib.recent_image(other.scope))
+            other.targets = a.targets
+            with self.assertRaises(Problem):
+                await other.select_many([1], other.scope, self.lib)
+            with self.assertRaises(Problem):
+                await a.select_many([1], other.scope, self.lib)
+
+    async def test_old_output_requires_matching_origin_bot_conversation_and_author(
+        self,
+    ):
+        old = self.lib.chat_scope("channel", "bot", "one", "alice")
+        asset = (await self.lib.store(self.raw))["id"]
+        await self.lib.remember(old, asset)
+        b = self.session(sender="bob")
+        b.targets = {1: {"key": asset}, 2: {"key": "new", "upload": "inline"}}
+        with self.assertRaises(Problem):
+            await b.select_many([1], b.scope, self.lib)
+        b.targets[1]["legacy_sender"] = "alice"
+        self.assertEqual(await b.previous_group_output(b.scope, self.lib), asset)
+        self.assertEqual(await b.select_many([1], b.scope, self.lib), [b.targets[1]])
+        for other in (
+            self.session(origin="elsewhere"),
+            self.session(bot="different"),
+            self.session(cid="two"),
+            self.session(group="", sender="bob"),
+        ):
+            other.targets = b.targets
+            with self.assertRaises(Problem):
+                await other.select_many([1], other.scope, self.lib)
+        b.targets[1]["legacy_sender"] = "bob"
+        with self.assertRaises(Problem):
+            await b.previous_group_output(b.scope, self.lib)
+        self.assertEqual(await self.lib.recent_image(old), asset)
+
     def test_strict_selections(self):
         session = ImageSession("scope")
         session.targets[1] = {"key": "abc"}
