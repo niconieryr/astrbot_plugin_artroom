@@ -525,11 +525,11 @@ class ArtRoom(Star):
         prompt: str,
         reference_images: list[int] | None = None,
     ):
-        """用户明确要求从文字或一张、多张参考图创作新图时调用一次，完成后自动发图。画你自己用 artroom_selfie，修改已有底图用 artroom_edit。仅讨论图片或询问能力时不调用。指定的图找不到或有歧义先询问。
+        """用户明确要求从文字或一张、多张参考图创作新图时调用一次，完成后自动发图。画你自己用 artroom_selfie，修改已有底图用 artroom_edit。仅讨论图片或询问能力时不调用。指代不明时先确认要用哪张图。
 
         Args:
             prompt(string): 描述主体、动作、环境、构图、光线和风格，保留指定细节和画面文字。按本次传图顺序写各图用途，例如“图1的人物，图2的姿势，图3的画风”。不要沿用聊天编号。
-            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的正整数 N，最多16张，不重复。如 [7,2] 对应提示词里的图1和图2。纯文字创作省略。
+            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的正整数 N，最多16张，不重复。如 [7,2] 对应提示词里的图1和图2。纯文字创作省略。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
         """
         return await self.chat(
             event, prompt, "text", "tool", reference_images=reference_images
@@ -542,11 +542,11 @@ class ArtRoom(Star):
         prompt: str,
         reference_images: list[int] | None = None,
     ):
-        """用户想看你本人、自拍、穿来图中的衣服或出现在某个场景时调用一次。自动附上人设图和固定形象提示词，完成后自动发图。指定的图找不到或有歧义先询问。
+        """用户想看你本人、自拍、穿来图中的衣服或出现在某个场景时调用一次。自动附上人设图和固定形象提示词，完成后自动发图。指代不明时先确认要用哪张图。
 
         Args:
             prompt(string): 交代地点、动作、表情、视角和光线，保留换装和画风要求，无需复述固定外貌。图1始终是你，额外参考从图2开始，例如“图1的我穿上图2的外套，站在图3的街角”。不要沿用聊天编号。
-            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的正整数 N，最多15张，不重复。只选所需服装、场景等辅助图，不要填人设图。
+            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的正整数 N，最多15张，不重复。只选所需服装、场景等辅助图，不要填人设图。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
         """
         return await self.chat(
             event, prompt, "bot", "tool", reference_images=reference_images
@@ -560,12 +560,12 @@ class ArtRoom(Star):
         image_number: int | None = None,
         reference_images: list[int] | None = None,
     ):
-        """用户要改图、换背景或续改时调用一次。根据上下文、发言人、画面和顺序从本轮图片标签选择底图，同群同一对话的成员可以互相接着改图。找不到指定图片或指代不明先询问。省略编号时依次尝试附图、引用图、当前对话最近的画室成图。已自动发图，看完后直接回复。
+        """用户要改图、换背景或续改时调用一次。根据上下文、发言人、画面和顺序从本轮图片标签选择底图，同群同一对话的成员可以互相接着改图。指代不明时先确认要用哪张图。省略编号时依次尝试附图、引用图、当前对话最近的画室成图。已自动发图，看完后直接回复。
 
         Args:
             prompt(string): 图1是底图，辅助参考从图2开始，按本次传图顺序写明用途，例如“保留图1的人物，把背景换成图2的海滩”。只改指定部分，不要沿用聊天编号。
-            image_number(number): 可选。底图在本轮“图片 N”中的正整数 N，优先于附图。根据上下文选图时填写对应编号。用本条来图作辅助时必填。
-            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的辅助图编号，最多15张，不重复，不含底图。仅改一张图时省略。
+            image_number(number): 可选。底图在本轮“图片 N”中的正整数 N，优先于附图。根据上下文选图时填写对应编号。用本条来图作辅助时必填。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
+            reference_images(array[number]): 可选。按顺序填写本轮“图片 N”标签中的辅助图编号，最多15张，不重复，不含底图。仅改一张图时省略。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 回看原图，等返回“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
         """
         return await self.chat(
             event, prompt, "edit", "tool", image_number, reference_images
