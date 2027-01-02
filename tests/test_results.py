@@ -19,6 +19,20 @@ from astrbot_plugin_artroom.results import PREVIEW_BUDGET, image_result, native_
 
 
 class ChatRequests(unittest.TestCase):
+    def test_public_ids_are_exact_and_ordered(self):
+        refs = ["P7K3M9Q2", "P8D3KM52"]
+        data = chat_request("edit", "change", refs)
+        self.assertEqual(data["image_number"], refs[0])
+        self.assertEqual(data["reference_images"], refs[1:])
+        session = ImageSession("room", unified=True)
+        session.targets = {refs[0]: {"key": "avatar"}, refs[1]: {"key": "selfie"}}
+        self.assertEqual(session.select(refs[0], "room")["key"], "avatar")
+        for invalid in (1, "1", "P7K3M9Q3", "V7K3M9Q2", "A7K3M9Q2"):
+            with self.assertRaises(Problem):
+                session.select(invalid, "room")
+        with self.assertRaises(Problem):
+            session.select(refs[0], "other")
+
     def test_image_order_and_prompt_follow_the_selected_mode(self):
         for mode, stored, base, extras, rule in (
             ("draw", "text", None, [8, 3, 5], "共 3 张输入图"),

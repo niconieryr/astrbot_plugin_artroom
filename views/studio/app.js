@@ -375,7 +375,7 @@ async function detail(id) {
   modal.innerHTML = `<div class="split"><div class="large">${img(id, "原图")}</div><div class="modal">
   <div class="between"><h2>${d ? "作品详情" : "参考图"}</h2><button data-close aria-label="关闭">×</button></div>
   <div class="tools"><button data-download="${id}" data-ext="${a.ext}">${icon("down")}原图</button>${d ? `<button data-record="${id}">下载记录</button>${heart(a)}` : ""}</div>
-  <dl>${line("保存时间", time(a.created))}${line("实际尺寸", a.width + " × " + a.height + " · " + a.ext.toUpperCase())}
+  <dl>${a.uid ? line("图片编号", a.uid) : ""}${d?.media_ids?.length ? line("输入顺序", d.media_ids.join(" → ")) : ""}${line("保存时间", time(a.created))}${line("实际尺寸", a.width + " × " + a.height + " · " + a.ext.toUpperCase())}
   ${d ? line("来源", labels[d.source] + " · " + labels[d.mode]) + line("供应商", d.provider.name) + line("请求模型", d.provider.model) + (reported && reported !== d.provider.model ? line("返回模型", reported) : "") + line("用时", duration(j)) : ""}</dl>
   ${
     d

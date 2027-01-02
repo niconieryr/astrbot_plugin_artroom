@@ -9,6 +9,7 @@ from .images import MAX_FILE, Problem
 from .library import Library
 
 SESSION = "astrbot_plugin_artroom:images:v1"
+PUBLIC_IMAGE = re.compile(r"P[2-9A-HJ-NP-Z]{7}")
 CHAT_MODES = {"draw": "text", "selfie": "bot", "edit": "edit"}
 
 
@@ -19,10 +20,15 @@ def chat_request(mode, prompt, images=None):
     if images is None:
         images = []
     if not isinstance(images, list) or any(
-        not (type(n) is int or (isinstance(n, float) and n.is_integer())) or n < 1
+        not (
+            (isinstance(n, str) and PUBLIC_IMAGE.fullmatch(n))
+            or (
+                (type(n) is int or (isinstance(n, float) and n.is_integer())) and n >= 1
+            )
+        )
         for n in images
     ):
-        raise Problem("images 请按顺序填写本轮的正整数图片编号。")
+        raise Problem("images 请原样填写可用的 P 开头图片编号。")
     explicit = mode == "edit" and bool(images)
     return {
         "mode": CHAT_MODES[mode],
@@ -34,11 +40,13 @@ def chat_request(mode, prompt, images=None):
 
 @dataclass(repr=False)
 class ImageSession:
+    supports_ids = True
     scope: str
     # Populated by Tavern from the exact provider-bound history, never tool arguments.
     targets: dict = field(default_factory=dict)
     delivered: dict = field(default_factory=dict)
     group_context: tuple | None = None
+    unified: bool = False
 
     @classmethod
     def from_event(cls, event, cid):
@@ -48,6 +56,18 @@ class ImageSession:
         return cls(scope, group_context=context if group and scope else None)
 
     def select(self, number, scope):
+        if self.unified:
+            if (
+                scope
+                and scope == self.scope
+                and isinstance(number, str)
+                and PUBLIC_IMAGE.fullmatch(number)
+                and number in self.targets
+            ):
+                return self.targets[number]
+            raise Problem(
+                "图片编号不存在或未载入。请按原编号回看，不能用序号或改用其他图片。"
+            )
         if isinstance(number, str) and re.fullmatch(r"[1-9][0-9]{0,5}", number):
             number = int(number)
         if isinstance(number, float) and number.is_integer():
@@ -82,7 +102,7 @@ class ImageSession:
     async def previous_group_output(self, scope, library):
         """Before the first shared delivery, resolve the last visible old work."""
         if self.group_context:
-            for n in sorted(self.targets, reverse=True):
+            for n in reversed(self.targets):
                 if "upload" not in self.targets[n]:
                     (target,) = await self.select_many([n], scope, library)
                     return target["key"]

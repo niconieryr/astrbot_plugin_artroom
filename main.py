@@ -78,6 +78,7 @@ class ArtRoom(Star):
 
     async def initialize(self):
         await self.library.open()
+        await self.connect_media()
         # Allow time for queueing and file transfers on this tool only.
         manager = self.context.get_llm_tool_manager()
         tool = manager.get_func(TOOL)
@@ -86,9 +87,7 @@ class ArtRoom(Star):
             tool.parameters["required"] = ["mode", "prompt"]
             fields = tool.parameters["properties"]
             fields["mode"]["enum"] = list(CHAT_MODES)
-            fields["images"].update(
-                items={"type": "integer", "minimum": 1}, maxItems=MAX_INPUTS
-            )
+            fields["images"].update(items={"type": "string"}, maxItems=MAX_INPUTS)
         for action in (
             "settings",
             "gallery",
@@ -150,6 +149,7 @@ class ArtRoom(Star):
         return view
 
     async def route(self, action):
+        await self.connect_media()
         lib = self.library
         if action == "settings":
             return await lib.settings()
@@ -216,6 +216,13 @@ class ArtRoom(Star):
     def timeout(self):
         return max(30, min(900, int(self.config.get("timeout", 300))))
 
+    async def connect_media(self):
+        lookup = getattr(self.context, "get_registered_star", None)
+        plugin = lookup("astrbot_plugin_native_media") if lookup else None
+        adapter = getattr(getattr(plugin, "star_cls", None), "media_index", None)
+        if callable(adapter):
+            await self.library.connect_media(adapter())
+
     @filter.on_llm_request(priority=10)
     async def hint(self, event: AstrMessageEvent, req):
         if (
@@ -225,6 +232,7 @@ class ArtRoom(Star):
             or (self.config.get("admin_only", True) and not event.is_admin())
         ):
             return
+        await self.connect_media()
         session = ImageSession.from_event(event, getattr(req.conversation, "cid", None))
         if session.scope:
             event.set_extra(SESSION, session)
@@ -342,6 +350,9 @@ class ArtRoom(Star):
             "route": "/images/edits" if inputs else "/images/generations",
             "ref": ref_id,
             "reference_images": extras,
+            "media_ids": [lib.index.get("art/" + key) for key in ids]
+            if getattr(lib, "index", None)
+            else [],
             "request": payload,
         }
         if mode == "bot":
@@ -423,12 +434,29 @@ class ArtRoom(Star):
             return "绘图工具已关闭。"
         if event.get_extra(SUBMITTED):
             return "这条消息已处理，请勿重复调用绘图工具。"
+        try:
+            session = event.get_extra(SESSION)
+            if session and not session.unified and isinstance(images, list):
+                images = [
+                    int(v)
+                    if isinstance(v, str)
+                    and v.isascii()
+                    and v.isdigit()
+                    and 0 < len(v) <= 6
+                    else v
+                    for v in images
+                ]
+            body = chat_request(mode, prompt, images)
+            if session and session.unified:
+                for uid in images or []:
+                    session.select(uid, session.scope)
+        except Problem as exc:
+            return str(exc)
         event.set_extra(SUBMITTED, True)
         delivered = False
         try:
             if source == "tool":
                 await react(event, self.config, "start")
-            body = chat_request(mode, prompt, images)
             origin = event.unified_msg_origin
             manager = self.context.conversation_manager
             req = event.get_extra("provider_request")
@@ -517,14 +545,14 @@ class ArtRoom(Star):
         event: AstrMessageEvent,
         mode: str,
         prompt: str,
-        images: list[int] | None = None,
+        images: list[str] | None = None,
     ):
         """用户明确要求画图、自拍或改图时调用一次，完成后自动发图。仅讨论图片或询问能力时不调用。结合上下文和发言人选图，指代不明时先确认。
 
         Args:
             mode(string): draw 创作新图，可用参考图。selfie 画你自己或换装自拍，自动附上人设图和固定形象。edit 修改已有图片，包括修改之前的自拍。
             prompt(string): 写明主体、动作、场景、光线、风格和要保留的细节。按实际传图顺序从图1编号，不沿用聊天编号。selfie 的图1始终是你，例如“图1的我穿图2的外套”。edit 的图1是底图，只改指定部分。
-            images(array[number]): 可选。按顺序填本轮“图片 N”的正整数 N，不重复。draw 全部作参考，最多16张。selfie 只填辅助图，最多15张，从图2起。edit 第一张必须是底图，其余作参考，共最多16张，例如 [8,3,5] 表示改图片8，参考图片3和5。省略或 [] 时，draw 纯文字创作，selfie 只用人设，edit 依次选附图、引用图、当前对话最近的画室成图。指定图只剩摘要时，先用历史附件的 image_ 编号调用 native_media_review 逐张回看，等收到“图片 N · 回看图”后再填 N。只有无法取回原图时才请用户重发。
+            images(array[string]): 原样填写图片标签中的 P 开头完整编号，禁止猜测、使用顺序号或从提示词图1推断编号。要画头像先调用 qq_avatar 获取本人的头像，引用消息的附图不代表头像。只剩摘要时先用 native_media_review 回看，沿用原编号。draw 全部作参考，最多16张。selfie 只填辅助图，最多15张。edit 首张是底图，后续是参考图。不重复。指定图片取不到时请用户重发，不得换图。没有指定素材时可省略，draw 纯文字，selfie 仅人设，edit 按附图、引用图、最近作品顺序选择。
         """
         return await self.chat(event, prompt, mode, "tool", images)
 

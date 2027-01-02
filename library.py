@@ -27,6 +27,7 @@ class Library:
         self.media = root / "media"
         self.media.mkdir(exist_ok=True, mode=0o700)
         self.db = None
+        self.index = None
 
     async def open(self):
         path = self.root / "studio.sqlite3"
@@ -190,8 +191,36 @@ class Library:
             ],
         }
 
+    async def connect_media(self, index):
+        if not index or index is self.index:
+            return
+        async with self.db.execute("SELECT info FROM assets") as cursor:
+            assets = [json.loads(row[0]) for row in await cursor.fetchall()]
+
+        def backfill():
+            for info in assets:
+                alias = "art/" + info["id"]
+                path = self.path(info)
+                if not index.get(alias) and path.is_file() and not path.is_symlink():
+                    with path.open("rb") as source:
+                        index.register(
+                            "P",
+                            hashlib.file_digest(source, "sha256").hexdigest(),
+                            alias,
+                        )
+
+        await asyncio.to_thread(backfill)
+        self.index = index
+
     async def store(self, raw, job=None, response=None, *, edit_input=False):
         info = await asyncio.to_thread(inspect_image, raw, self.media, uid())
+        if self.index:
+            info["uid"] = await asyncio.to_thread(
+                self.index.register,
+                "P",
+                hashlib.sha256(raw).hexdigest(),
+                "art/" + info["id"],
+            )
         if edit_input:
             info["edit_input"] = True
         if response is not None:
@@ -207,6 +236,8 @@ class Library:
         if not row:
             raise Problem("找不到这张图片。")
         info = json.loads(row.pop("info"))
+        if self.index:
+            info["uid"] = self.index.get("art/" + asset_id)
         return row | info
 
     def path(self, asset, thumb=False):
@@ -245,7 +276,14 @@ class Library:
         row = await self.first("SELECT * FROM jobs WHERE id=?", (job,))
         if not row:
             raise Problem("未找到任务。")
-        row["detail"] = json.loads(row["detail"])
+        detail = row["detail"] = json.loads(row["detail"])
+        if self.index:
+            inputs = [detail.get("ref"), *(detail.get("reference_images") or [])]
+            detail["media_ids"] = [
+                self.index.get("art/" + key) or "已失效"
+                for key in inputs
+                if isinstance(key, str) and key
+            ]
         row["items"] = [
             r["id"]
             for r in await self.rows(
@@ -260,8 +298,17 @@ class Library:
         where = ["a.job IS NOT NULL"]
         params = []
         if term:
-            where.append("instr(lower(j.detail || a.info),?) > 0")
+            keys = (
+                [k[4:] for k in self.index.keys(term.upper()) if k.startswith("art/")]
+                if self.index
+                else []
+            )
+            match = "instr(lower(j.detail || a.info),?) > 0"
             params.append(term)
+            if keys:
+                match += " OR a.id IN (SELECT value FROM json_each(?))"
+                params.append(pack(keys))
+            where.append("(" + match + ")")
         if mode:
             where.append("json_extract(j.detail,'$.mode')=?")
             params.append(mode)
